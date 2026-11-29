@@ -1,0 +1,14 @@
+# Python environment and caches
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Downloaded data and results (can be created again, except paper trades and the holdout record)
+/data/
+/results/
+
+# Private keys and settings: never upload these
+.env
+.env.*
+.streamlit/secrets.toml
