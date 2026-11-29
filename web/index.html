@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Futures Scanner</title>
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap top-row">
+      <div class="brand"><img src="/static/icon.svg" alt="" width="30" height="30">Futures Scanner</div>
+      <span class="pill">Paper trading only</span>
+      <button id="theme" class="ghost" type="button">Change theme</button>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div id="offline" class="notice bad" role="alert" hidden>
+      <strong id="offline-title"></strong> <span id="offline-text"></span>
+    </div>
+
+    <section class="hero card" id="hero" data-tone="neutral">
+      <div class="hero-main">
+        <div aria-live="polite">
+          <p class="label">Python's current result</p>
+          <h1 id="status">Loading...</h1>
+          <p id="message" class="lead"></p>
+        </div>
+        <div class="action">
+          <button id="scan" class="primary" type="button" disabled>Find the best coins now</button>
+          <p id="timing" class="small"></p>
+          <p id="scan-error" class="error" role="alert"></p>
+        </div>
+      </div>
+      <div id="progress" hidden>
+        <ol id="steps" class="steps"></ol>
+        <progress id="bar" max="1" aria-label="Scan progress"></progress>
+        <p id="progress-text" class="small"></p>
+      </div>
+      <dl id="facts" class="facts" hidden></dl>
+    </section>
+
+    <nav class="tabs" role="tablist" aria-label="Dashboard sections">
+      <button role="tab" type="button" id="tab-results" aria-controls="results">Results</button>
+      <button role="tab" type="button" id="tab-history" aria-controls="history">Previous signals</button>
+      <button role="tab" type="button" id="tab-backtest" aria-controls="backtest">Backtest</button>
+    </nav>
+    <section id="results" role="tabpanel" aria-labelledby="tab-results"></section>
+    <section id="history" role="tabpanel" aria-labelledby="tab-history" hidden></section>
+    <section id="backtest" role="tabpanel" aria-labelledby="tab-backtest" hidden></section>
+  </main>
+
+  <footer class="wrap small">
+    This app can't place orders and isn't financial advice. Futures trading can lose money quickly.
+    Past results don't guarantee future profit. Times use this device's time zone.
+  </footer>
+  <div id="tip" role="status" hidden></div>
+</body>
+</html>
