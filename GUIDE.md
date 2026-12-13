@@ -17,7 +17,8 @@ Install Python 3.12, then run these in the project folder:
 **The easiest way:**
 1. Double-click `4_dashboard.bat`. The dashboard opens at http://localhost:8765. Keep the black window open.
    It doesn't ask for an email.
-2. Press **Find the best coins now** and wait for the progress bar to finish.
+2. Choose a **candle timeframe** (15m, 1h, 4h or 1d), press **Find the best coins now** and wait for the progress
+   bar to finish.
 3. Read the **Results** tab. Use the **Backtest** tab to see if the strategy is approved.
 
 You can refresh or close the browser while it's scanning. The button doesn't open paper trades; use file 3 for that.
@@ -42,6 +43,19 @@ To also track **unproven** setups in a separate fake-money account, run this ins
 
 **Back up the `results` folder.** It holds your paper trades and the record of whether the holdout data has been
 used. Git ignores this folder. Don't delete `holdout_used.json` to run the holdout test again.
+
+## Candle timeframes
+The dashboard can scan 15m, 1h, 4h or 1d candles. The rules are the same, counted in candles of the chosen
+timeframe (for example, a 20-candle breakout), and the daily trend filter and 7-day exit don't change.
+
+- **Only 4h is backtested.** Scans on 15m, 1h or 1d always say **NO TRADE**, and their coins are research only.
+- Paper trading (file 3), `2_scan.bat` and Telegram's `/scan` always use 4h. To scan another timeframe from the
+  command line, run `.venv\Scripts\python.exe -m analyzer.scan --timeframe 1h`.
+- A signal is too old after 30 minutes, or after 15 minutes on 15m candles.
+- The first scan on 15m, 1h or 1d downloads about 260 days of candles, so it's slower. On 1h, this took about
+  2.5 minutes. On 15m, it can take about 10 minutes, and the signals may be too old by the time it finishes. Later
+  scans only download new candles. These candles are saved in `data\klines_15m`, `data\klines_1h` and `data\klines_1d`.
+- Short timeframes have smaller stops, so fees and slippage take a bigger share of each trade.
 
 ## Optional: Telegram bot
 Use the scanner from your phone. The bot replies **only to your Telegram account** and can't place orders. Your PC
@@ -145,19 +159,19 @@ The **ranking score is not a chance of winning**. It only compares setups with e
 compared with the planned loss: +2R means a profit of twice the planned loss.
 
 ## The rules (`analyzer/strategy.py`)
-There are three strategies, and **only one is used at a time**. The backtest chooses one strategy and one group of
-settings using past data. If none made money in that data, it doesn't trade.
+Version 2 of the rules was decided on 2026-12-13, before it was tested. It made three changes: every trade must
+follow BTC's trend, only the breakout strategy is used, and the stop trails the price. The backtest chooses one group
+of settings using past data. If none made money in that data, it doesn't trade.
 - **Breakout:** a closed 4h candle breaks the previous 20- or 55-candle high or low in the direction of the daily
   trend, with volume at least 1.2 times average.
-- **Pullback:** in a daily uptrend, the 4h RSI dips below 35 or 45, then rises back to or above that level. SHORT is
-  the opposite.
-- **Reversion (range):** when the 20-day and 50-day EMAs are within 3% of each other, price closes outside its
-  Bollinger Bands, then closes back inside.
-- **Daily trend (breakout and pullback):** up means the last complete day closed above its 50-day EMA and the
-  20-day EMA is above the 50-day EMA. Down is the opposite.
-- **All strategies:** volatility must be within limits, and recent funding can't cost too much.
-- **Exit:** the stop is 2 or 3 ATR from entry (always 2 for pullback and reversion). The target is 2 or 3 times the
-  stop distance (1 or 1.5 for reversion). Trades close after 7 days if neither is hit.
+- **Daily trend:** up means the last complete day closed above its 50-day EMA and the 20-day EMA is above the
+  50-day EMA. Down is the opposite.
+- **BTC trend:** LONG only when BTC's own daily trend is up, and SHORT only when it's down. Most coins move with BTC.
+- **Also:** volatility must be within limits, and recent funding can't cost too much.
+- **Exit:** the stop starts 2 or 3 ATR from entry. After each 4h candle closes, it moves to the same distance from
+  the best price so far, and never moves back (a trailing stop). The target is a far cap at 5 times the starting stop
+  distance. Trades close after 7 days if neither is hit. In the dashboard, the stop shown is the starting stop.
+- The older pullback and reversion rules are still in the code, but aren't used.
 - **Loss protections:** wait 1 day before trading the same coin again. Pause all new trades for 2 days after 3
   stop-losses within 7 days, or for 7 days after a 4% account drop from trades closed within 30 days.
 - **Ranking:** 50% current strength, 30% the coin's past results after costs (pulled towards zero when there are
