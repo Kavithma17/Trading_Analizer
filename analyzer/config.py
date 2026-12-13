@@ -7,13 +7,24 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
-KLINES = DATA / "klines_4h"
+KLINES = DATA / "klines_4h"  # the default timeframe's candles (see klines_dir)
 FUNDING = DATA / "funding"
 RESULTS = ROOT / "results"
 
 BASE_URL = "https://fapi.binance.com"
 BAR_MS = 4 * 60 * 60 * 1000
 DAY_MS = 24 * 60 * 60 * 1000
+
+# ---- Candle timeframes the dashboard can scan ----
+# The backtest, its approval and paper trading use ONLY the default (4h). Scans on the
+# others use the same rules, counted in candles of that timeframe, but are never approved.
+TIMEFRAMES = {"15m": 15 * 60 * 1000, "1h": 60 * 60 * 1000, "4h": BAR_MS, "1d": DAY_MS}
+DEFAULT_TIMEFRAME = "4h"
+LIVE_HISTORY_DAYS = 260  # the other timeframes download only this much history (the rules need 200 days)
+
+
+def klines_dir(timeframe=DEFAULT_TIMEFRAME):
+    return DATA / f"klines_{timeframe}"
 
 # ---- Test windows (UTC) ----
 HISTORY_START = "2021-01-01"
@@ -43,23 +54,25 @@ MIN_ATR_PCT = 0.004
 MAX_ATR_PCT = 0.06
 MAX_STOP_PCT = 0.15             # far from liquidation at 2x isolated margin
 MAX_DAILY_FUNDING_COST = 0.0015 # skip if the last 24h cost this side more
-MAX_HOLD_BARS = 42              # 7 days
+MAX_HOLD_MS = 7 * DAY_MS        # close a trade after 7 days
+MAX_HOLD_BARS = MAX_HOLD_MS // BAR_MS  # 42 candles on 4h
 
 RSI_BARS = 14
 BAND_BARS = 20
 MAX_RANGE_GAP = 0.03            # range strategy: daily EMAs must be within 3%
 
-# Three strategies. Only one group of settings is used at a time, chosen from past data.
+# Version 2 of the rules, decided on 2026-12-13 BEFORE testing them. Three changes, all
+# standard trend-following practice rather than fitted to the old results:
+#  1. Every trade must follow BTC's daily trend (see strategy.features and strategy.signals).
+#  2. Breakout only. Switching between three strategies each quarter mostly chased noise.
+#  3. A trailing stop ("trail") follows the price by the starting stop distance, so winners
+#     can keep running. The target becomes a far-away cap at 5x the stop distance.
+# Only one group of settings is used at a time, chosen from past data.
 # Small on purpose: more combinations make lucky results more likely.
+# The pullback and reversion rules are kept in strategy.py but aren't in the grid.
 PARAM_GRID = [
-    {"kind": "breakout", "breakout": b, "stop_atr": s, "target_r": t}
-    for b in (20, 55) for s in (2.0, 3.0) for t in (2.0, 3.0)
-] + [
-    {"kind": "pullback", "rsi": r, "stop_atr": 2.0, "target_r": t}
-    for r in (35, 45) for t in (2.0, 3.0)
-] + [
-    {"kind": "reversion", "band": b, "stop_atr": 2.0, "target_r": t}
-    for b in (2.0, 2.5) for t in (1.0, 1.5)
+    {"kind": "breakout", "breakout": b, "stop_atr": s, "target_r": 5.0, "trail": True}
+    for b in (20, 55) for s in (2.0, 3.0)
 ]
 
 # ---- Loss protections: the same in the backtest and paper trading ----

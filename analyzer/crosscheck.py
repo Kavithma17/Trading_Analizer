@@ -46,7 +46,7 @@ def result_file():
     return C.RESULTS / "crosscheck.json"
 
 
-def entry_checks(f, side, params):
+def entry_checks(f, side, params, timeframe=C.DEFAULT_TIMEFRAME):
     """The trading rules from strategy.signals, shown one by one for the last closed candle.
 
     Tests make sure that these all pass exactly when strategy.signals gives a signal.
@@ -67,26 +67,27 @@ def entry_checks(f, side, params):
         complete = len(recent) == params["breakout"] and recent[["high", "low"]].notna().all().all()
         broke = complete and (x.close > recent.high.max() if side > 0 else x.close < recent.low.min())
         out += [("Daily trend matches the direction", with_trend),
-                ("4h candle closed past its recent high or low", broke),
-                (f"4h volume at least {C.MIN_VOLUME_RATIO}x average", x.volume_ratio >= C.MIN_VOLUME_RATIO)]
+                (f"{timeframe} candle closed past its recent high or low", broke),
+                (f"{timeframe} volume at least {C.MIN_VOLUME_RATIO}x average", x.volume_ratio >= C.MIN_VOLUME_RATIO)]
     elif kind == "pullback":
         level = params["rsi"] if side > 0 else 100 - params["rsi"]
         out += [("Daily trend matches the direction", with_trend),
                 ("RSI recovered after a pullback", side * (prev.rsi - level) < 0 and side * (x.rsi - level) >= 0),
-                ("4h volume data is available", np.isfinite(x.volume_ratio))]
+                (f"{timeframe} volume data is available", np.isfinite(x.volume_ratio))]
     elif kind == "reversion":
         band, band_prev = (r.bb_mid - side * params["band"] * r.bb_std for r in (x, prev))
         out += [("No strong daily trend", gap < C.MAX_RANGE_GAP),
                 ("Price closed back inside its Bollinger Bands",
                  side * (prev.close - band_prev) < 0 and side * (x.close - band) >= 0),
-                ("4h volume data is available", np.isfinite(x.volume_ratio))]
+                (f"{timeframe} volume data is available", np.isfinite(x.volume_ratio))]
     else:
         raise ValueError(f"Unknown strategy: {kind}")
     out.append(("Funding cost is low enough", side * x.funding_24h <= C.MAX_DAILY_FUNDING_COST))
+    out.append(("BTC's daily trend matches the direction", x.btc_trend == side))
     return out
 
 
-def trade_checks(f, idea, side, params, book, tick, equity):
+def trade_checks(f, idea, side, params, book, tick, equity, timeframe=C.DEFAULT_TIMEFRAME):
     """Check the live price, and the idea's own stop, target and size."""
     x = f.iloc[-1]
     bid, ask = float(book["bidPrice"]), float(book["askPrice"])
@@ -100,7 +101,7 @@ def trade_checks(f, idea, side, params, book, tick, equity):
         return abs(actual - expected) <= 0.05 * expected + tick
     return [
         ("Bid/ask spread is small enough", (ask - bid) / ((ask + bid) / 2) * 1e4 <= C.LIVE_MAX_SPREAD_BPS),
-        ("Price hasn't moved too far since the 4h close", abs(live - x.close) <= C.LIVE_MAX_DRIFT_ATR * x.atr),
+        (f"Price hasn't moved too far since the {timeframe} close", abs(live - x.close) <= C.LIVE_MAX_DRIFT_ATR * x.atr),
         ("Stop and target match the backtested rules",
          close_to(side * (idea["entry"] - idea["stop"]), stop_dist)
          and close_to(side * (idea["target"] - idea["entry"]), target_dist)),
@@ -108,26 +109,30 @@ def trade_checks(f, idea, side, params, book, tick, equity):
     ]
 
 
-def check_idea(client, info, idea, params, bar_close, equity, now):
+def check_idea(client, info, idea, params, bar_close, equity, now, timeframe=C.DEFAULT_TIMEFRAME, market=None):
     """Return {"checks": [...]}, or {"error": why} if the coin couldn't be checked."""
     sym, side = idea["symbol"], 1 if idea["side"] == "LONG" else -1
+    bar_ms = C.TIMEFRAMES[timeframe]
     try:
+        if market is None:
+            raise DataError("BTC's data isn't available, so the BTC trend can't be checked")
         if sym not in info:
             raise DataError("this coin isn't available")
-        k = check_klines(load_klines(sym), sym)  # already updated by the scan that just finished
-        k = k[k.index + C.BAR_MS <= bar_close]
-        if len(k) < 2 or int(k.index[-1]) + C.BAR_MS != bar_close:
-            raise DataError("the scan's 4h candle is missing")
-        grid = S.to_grid(S.trim_dead(k))
-        if len(grid) < 2 or int(grid.index[-1]) + C.BAR_MS != bar_close:
-            raise DataError("there was no trading in the scan's 4h candle")
+        k = check_klines(load_klines(sym, timeframe), sym, bar_ms)  # already updated by the scan that just finished
+        k = k[k.index + bar_ms <= bar_close]
+        if len(k) < 2 or int(k.index[-1]) + bar_ms != bar_close:
+            raise DataError(f"the scan's {timeframe} candle is missing")
+        grid = S.to_grid(S.trim_dead(k), bar_ms)
+        if len(grid) < 2 or int(grid.index[-1]) + bar_ms != bar_close:
+            raise DataError(f"there was no trading in the scan's {timeframe} candle")
         fund = update_funding(client, sym, now, info[sym]["onboardDate"])
         if fund.empty or now - int(fund.index[-1]) > 9 * 3_600_000:
             raise DataError("funding data is out of date")
-        f = S.features(grid, fund)
+        f = S.features(grid, fund, bar_ms, market)
         tick = next(float(x["tickSize"]) for x in info[sym]["filters"] if x["filterType"] == "PRICE_FILTER")
         book = client.get("/fapi/v1/ticker/bookTicker", symbol=sym)
-        rows = entry_checks(f, side, params) + trade_checks(f, idea, side, params, book, tick, equity)
+        rows = (entry_checks(f, side, params, timeframe)
+                + trade_checks(f, idea, side, params, book, tick, equity, timeframe))
         return {"side": idea["side"], "checks": [{"name": n, "ok": bool(ok)} for n, ok in rows]}
     except BlockedError:
         raise
@@ -164,17 +169,25 @@ def gemini_opinions(client, coins):
 
 def run_and_save(result, gemini, equity, client=None):
     """Never raises an error. result is the Python scan, and gemini is Gemini's own scan."""
-    out = {"for_scan": result["scanned_at"], "bar_close": result.get("bar_close"), "python": {}, "gemini": {},
+    timeframe = result.get("timeframe", C.DEFAULT_TIMEFRAME)
+    out = {"for_scan": result["scanned_at"], "bar_close": result.get("bar_close"), "timeframe": timeframe,
+           "python": {}, "gemini": {},
            "opinions": {}, "error": None, "opinion_error": None}
     coins = ([{**x, "kind": "setup"} for x in result["shortlist"]] + result.get("extras", []))[:C.SHORTLIST]
     client = client or Client(retries=2)
     try:
         with data_lock():  # this can update the saved funding history
             now, info = client.server_time(), client.symbols()
+            try:
+                market = scan.load_market(client, now, info, timeframe, result["bar_close"])
+            except BlockedError:
+                raise
+            except (DataError, KeyError):
+                market = None  # each coin then shows that it couldn't be checked
             for name, ideas in (("python", coins), ("gemini", gemini.get("picks") or [])):
                 for x in ideas:
                     out[name][x["symbol"]] = check_idea(client, info, x, result["params"],
-                                                        result["bar_close"], equity, now)
+                                                        result["bar_close"], equity, now, timeframe, market)
     except Exception as e:
         out["error"] = str(e)[:200] if isinstance(e, DataError) else f"The checks failed ({type(e).__name__})"
     if coins and out["error"] is None:

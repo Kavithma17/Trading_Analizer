@@ -9,7 +9,7 @@ from analyzer import crosscheck as X
 from analyzer import gemini_scan, review, scan, state
 from analyzer import strategy as S
 from analyzer.binance import DataError
-from test_core import fake_coin
+from test_core import fake_coin, market
 
 BAR = 1_800_000_000_000 // C.BAR_MS * C.BAR_MS
 MINUTE = 60_000
@@ -24,13 +24,13 @@ def safe_files(tmp_path, monkeypatch):
     monkeypatch.setattr(scan, "LATEST", tmp_path / "scan.json")
     monkeypatch.setattr(review, "REVIEW", tmp_path / "review.json")
     monkeypatch.setattr(state, "VERDICT", tmp_path / "verdict.json")
-    monkeypatch.setattr(scan, "load_verdict", lambda: (True, {}, "ok"))
+    monkeypatch.setattr(scan, "load_verdict", lambda timeframe="4h": (True, {}, "ok"))
 
 
 @pytest.mark.parametrize("params", C.PARAM_GRID, ids=str)
 def test_checks_match_the_real_signal_code(params):
     df, fund = fake_coin()
-    f = S.features(S.to_grid(df), fund * 8)  # bigger funding rates, so that check sometimes fails
+    f = S.features(S.to_grid(df), fund * 8, market=market())  # bigger funding rates, so that check sometimes fails
     real = S.signals(f, params).side
     rng = np.random.default_rng(3)
     rows = {f.index.get_loc(t) for t in real.index[:40]} | {int(i) for i in rng.integers(100, len(f), 60)}
@@ -38,7 +38,7 @@ def test_checks_match_the_real_signal_code(params):
     for i in rows:
         for side in (1, -1):
             checks = X.entry_checks(f.iloc[:i + 1], side, params)
-            assert len(checks) == 7
+            assert len(checks) == 8
             passed = all(ok for _, ok in checks)
             assert passed == (real.get(f.index[i], 0) == side), (i, side, checks)
             found += passed
@@ -93,7 +93,7 @@ def test_recommended_needs_every_check_and_a_current_python_signal(monkeypatch):
         assert all(not v["recommended"] and v["passed"] == v["total"] for v in verdicts())
     save()
     assert not any(v["recommended"] for v in verdicts(minutes=31))
-    monkeypatch.setattr(scan, "load_verdict", lambda: (False, {}, "failed"))
+    monkeypatch.setattr(scan, "load_verdict", lambda timeframe="4h": (False, {}, "failed"))
     assert all(not v["recommended"] and "backtest" in v["why"] for v in verdicts())
 
 

@@ -30,11 +30,21 @@ def fingerprint():
     return h.hexdigest()[:16]
 
 
+def load_market(end):
+    """BTC's daily features from saved data before `end`, for the BTC trend filter."""
+    k = check_klines(load_klines("BTCUSDT"), "BTCUSDT")
+    k = S.to_grid(S.trim_dead(k[k.index + C.BAR_MS <= end]))
+    if k.empty:
+        raise DataError("BTCUSDT data is missing")
+    return S.daily_features(k)
+
+
 def load_universe(end):
     """Load saved data from BEFORE `end` only. Later data isn't used at all."""
     report = json.loads((C.DATA / "download_report.json").read_text(encoding="utf-8"))
     if report["server_time"] < end:
         raise DataError("Saved data doesn't reach the end of the test. Run: python -m analyzer.data")
+    market = load_market(end)
     coins, skipped = {}, dict(report["kline_errors"])
     for sym in report["ever_liquid"]:
         if sym in report["funding_errors"]:
@@ -45,7 +55,7 @@ def load_universe(end):
         fund = load_funding(sym)
         fund = fund[fund.index < end]
         if len(k) and len(fund):
-            coins[sym] = (S.features(k, fund), fund)
+            coins[sym] = (S.features(k, fund, market=market), fund)
     if "BTCUSDT" not in coins:
         raise DataError("BTCUSDT data is missing")
     if len(skipped) > 0.05 * report["symbols"]:

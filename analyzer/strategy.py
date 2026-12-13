@@ -1,6 +1,6 @@
 """Trading rules. The backtest and the live scanner both use THIS code.
 
-Every value on a row uses only data known when that 4h candle closed.
+Every value on a row uses only data known when that candle closed (4h unless bar_ms says otherwise).
 """
 import numpy as np
 import pandas as pd
@@ -14,22 +14,22 @@ def trim_dead(df):
     return df.iloc[: traded[-1] + 1] if len(traded) else df.iloc[:0]
 
 
-def to_grid(df):
-    """Put candles on a full 4h grid. Missing candles become NaN, never made-up prices."""
+def to_grid(df, bar_ms=C.BAR_MS):
+    """Put candles on a full grid of bar_ms candles. Missing candles become NaN, never made-up prices."""
     if df.empty:
         return df
-    grid = pd.RangeIndex(int(df.index[0]), int(df.index[-1]) + C.BAR_MS, C.BAR_MS)
+    grid = pd.RangeIndex(int(df.index[0]), int(df.index[-1]) + bar_ms, bar_ms)
     out = df.reindex(grid)
     out.index.name = "open_time"
     return out
 
 
-def daily_features(df):
+def daily_features(df, bar_ms=C.BAR_MS):
     """Features from COMPLETE UTC days, indexed by when each day finished."""
     valid = df.dropna(subset=["close"])
     g = valid.groupby(valid.index // C.DAY_MS)
     d = pd.DataFrame({"close": g.close.last(), "volume": g.quote_volume.sum(), "bars": g.close.count()})
-    d = d[d.bars == 6]
+    d = d[d.bars == C.DAY_MS // bar_ms]
     out = pd.DataFrame(index=d.index)
     out["d_close"] = d.close
     out["ema_fast"] = d.close.ewm(span=C.EMA_FAST_D, adjust=False).mean()
@@ -40,10 +40,13 @@ def daily_features(df):
     return out
 
 
-def features(df, funding):
-    """df must already be trimmed and on the full 4h grid."""
+def features(df, funding, bar_ms=C.BAR_MS, market=None):
+    """df must already be trimmed and on the full grid of bar_ms candles.
+
+    market: daily_features of BTC, for the BTC trend filter. Without it there are no signals.
+    """
     f = df.copy()
-    f["close_time"] = f.index + C.BAR_MS
+    f["close_time"] = f.index + bar_ms
     prev = f.close.shift(1)
     tr = pd.concat([f.high - f.low, (f.high - prev).abs(), (f.low - prev).abs()], axis=1).max(axis=1, skipna=False)
     f["atr"] = tr.rolling(C.ATR_BARS).mean()
@@ -58,13 +61,15 @@ def features(df, funding):
     f["bb_std"] = f.close.rolling(C.BAND_BARS).std(ddof=0)
 
     # Latest complete day. If it's more than a day old, leave it blank (no signal).
-    d = daily_features(df)
+    d = daily_features(df, bar_ms)
     pos = np.searchsorted(d.index.to_numpy(), f.close_time.to_numpy(), side="right") - 1
     for col in d.columns:
         f[col] = np.where(pos >= 0, d[col].to_numpy()[np.maximum(pos, 0)], np.nan) if len(d) else np.nan
     if len(d):
         age = f.close_time.to_numpy() - d.index.to_numpy()[np.maximum(pos, 0)]
         f.loc[(pos < 0) | (age >= C.DAY_MS), list(d.columns)] = np.nan
+
+    f["btc_trend"] = btc_trend(market, f.close_time.to_numpy())
 
     # Funding paid by longs over the last 24h. No funding data means no signal.
     t = funding.index.to_numpy()
@@ -73,6 +78,23 @@ def features(df, funding):
     hi, lo = np.searchsorted(t, ct, side="right"), np.searchsorted(t, ct - C.DAY_MS, side="right")
     f["funding_24h"] = np.where(hi > lo, cum[hi] - cum[lo], np.nan)
     return f
+
+
+def btc_trend(market, close_time):
+    """BTC's daily trend known at each close time: 1 up, -1 down, 0 neither, NaN unknown.
+
+    It uses the same definition as each coin's own daily trend, and only complete days.
+    """
+    out = np.full(len(close_time), np.nan)
+    if market is None or not len(market):
+        return out
+    idx = market.index.to_numpy()
+    pos = np.searchsorted(idx, close_time, side="right") - 1
+    m = market.iloc[np.maximum(pos, 0)]
+    up = ((m.d_close > m.ema_slow) & (m.ema_fast > m.ema_slow)).to_numpy()
+    down = ((m.d_close < m.ema_slow) & (m.ema_fast < m.ema_slow)).to_numpy()
+    known = (pos >= 0) & (close_time - idx[np.maximum(pos, 0)] < C.DAY_MS)
+    return np.where(known, np.where(up, 1.0, np.where(down, -1.0, 0.0)), np.nan)
 
 
 def signals(f, params):
@@ -115,8 +137,9 @@ def signals(f, params):
     else:
         raise ValueError(f"Unknown strategy: {kind}")
 
-    long &= common & (f.funding_24h <= C.MAX_DAILY_FUNDING_COST)
-    short &= common & (-f.funding_24h <= C.MAX_DAILY_FUNDING_COST)
+    # Every strategy must follow BTC's daily trend: most coins move with BTC.
+    long &= common & (f.funding_24h <= C.MAX_DAILY_FUNDING_COST) & (f.btc_trend == 1)
+    short &= common & (-f.funding_24h <= C.MAX_DAILY_FUNDING_COST) & (f.btc_trend == -1)
 
     side = pd.Series(np.where(long, 1, np.where(short, -1, 0)), index=f.index)
     hit = side != 0
