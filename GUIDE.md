@@ -33,6 +33,8 @@ You can also double-click these files:
 | `3_paper_trade.bat` | Scans after each 4h candle and runs paper trades. It only opens trades if the strategy is approved. |
 | `4_dashboard.bat` | Opens the dashboard, which has the scan button. |
 | `5_telegram.bat` | Runs the optional private Telegram bot. |
+| `6_desktop_icons.bat` | Adds **Futures Scanner** and **Stop Futures Scanner** icons to your desktop. |
+| `7_phone_alerts.bat` | Sets up phone alerts with the free ntfy app, then sends a test alert. |
 
 Scans and data updates can't change the data at the same time. If one is already running, another will ask you
 to wait, and file 3 will try again automatically. **Only open one copy of file 3**, and restart file 3 and the
@@ -57,6 +59,28 @@ timeframe (for example, a 20-candle breakout), and the daily trend filter and 7-
   scans only download new candles. These candles are saved in `data\klines_15m`, `data\klines_1h` and `data\klines_1d`.
 - Short timeframes have smaller stops, so fees and slippage take a bigger share of each trade.
 
+## Desktop icon, 4h schedule and phone alerts
+Run `6_desktop_icons.bat` once. After that:
+
+- Double-click **Futures Scanner** on your desktop. The dashboard starts with no window and opens in your browser.
+  It doesn't scan until you choose a timeframe and press the scan button. Clicking the icon again just opens the page.
+- After you scan, it scans **the same timeframe** again a minute after each of its candles closes: every 4 hours on
+  4h, every hour on 1h, and so on. Scanning another timeframe switches to that one. When a scan finds coins, Gemini is asked
+  about them, so 15m (up to 96 scans a day) can use a lot of Gemini requests.
+- Double-click **Stop Futures Scanner** to turn it off. Messages are saved in `results\dashboard.log`.
+- The PC must be on, awake and online. To keep it scanning, set Windows sleep to **Never** while plugged in
+  (Settings > System > Power).
+
+**Phone alerts (free, no account):**
+1. Install the **ntfy** app on your phone (App Store or Google Play).
+2. Run `7_phone_alerts.bat`. It saves a private topic name in `.env` and shows it.
+3. In the ntfy app, tap **+** and subscribe to that topic name. Then press a key in the black window to send a test.
+4. Restart the dashboard (Stop, then start the icon again).
+
+You get one notification when a fresh scan finds a coin that passed every rule, with its entry, stop and target.
+Nothing is sent when no coin passes. **Anyone who knows the topic name can read your alerts, so don't share it.**
+Alerts pass through ntfy's servers.
+
 ## Optional: Telegram bot
 Use the scanner from your phone. The bot replies **only to your Telegram account** and can't place orders. Your PC
 must be on, awake and online, but you don't need to open it to the internet.
@@ -67,7 +91,7 @@ must be on, awake and online, but you don't need to open it to the internet.
 3. Double-click `5_telegram.bat` and keep its window open. The first time, it shows a message like `/start a1b2c3d4`.
 4. Send that exact message to **your new bot** (not to BotFather). The bot now replies only to you.
 
-Commands: `/scan`, `/status`, `/gemini`, `/backtest`, `/paper` and `/help`. Only open one copy of file 5.
+Commands: `/scan`, `/status`, `/backtest`, `/paper` and `/help`. Only open one copy of file 5.
 
 **Anyone with the token can control the bot and may see messages sent to it, so never share it or put it in chat.**
 If someone else sees it, use BotFather to replace it, then update `.env`. Telegram bot chats aren't end-to-end
@@ -114,23 +138,9 @@ can sometimes be fewer than three coins.
 - **Ranking score:** up to 50 points for signal strength, 30 for the coin's past results and 20 for low trading
   costs. It only compares coins and **isn't a chance of winning**.
 
-## Gemini's own 3 ideas
-If Gemini is set up, each dashboard scan, Telegram `/scan` and `2_scan.bat` also asks Gemini for its own 3 ideas.
-File 3 doesn't do this. **These ideas are untested, can't open paper trades, and aren't saved in Previous signals.**
-Python's results don't use them.
-
-- Gemini chooses from up to 40 coins that pass basic checks, and uses read-only tools to request public Binance data:
-  closed 1h, 4h and 1d candles, funding and open interest. It doesn't use a Binance key or see Python's picks.
-- It must check both 4h and 1d candles for at least 8 coins, and can only pick from coins it checked this way. Python gets the live entry price, checks the stop,
-  target and size, and works out the profit and loss. If something is wrong, Gemini can fix it and try again.
-- Python can't check that Gemini's reason or direction is right. Gemini can give different ideas for the same data.
-- The **opinion score isn't a chance of winning**, and you can't compare it with Python's ranking score.
-- Choosing its ideas can use up to 12 Gemini requests plus retries, up to 30 extra Binance data requests, and about 4 minutes.
-  The news check and cross-check can each use one more request plus retries. If Gemini reaches a limit or has a problem, you still get Python's results. Check your limits in AI Studio.
-- Past ideas are saved in `results\gemini_picks_history.jsonl`, so their results can be checked later.
-
 ## Cross-check and recommendation
-After both scanners finish, the dashboard, Telegram `/scan` and `2_scan.bat` check all the chosen coins.
+After Python's scan finishes, the dashboard, Telegram `/scan` and `2_scan.bat` check every coin Python chose.
+Gemini doesn't choose its own coins: it only gives its opinion on Python's.
 
 - **Python runs the same 13 checks on every coin:** 7 check the trading rules, 4 check the live spread, price
   movement, stop/target and size, 1 checks signal age, and 1 checks backtest approval. Signal age and approval are
@@ -139,8 +149,7 @@ After both scanners finish, the dashboard, Telegram `/scan` and `2_scan.bat` che
   signals. Everything else is **NOT RECOMMENDED**, even if it passed 12 of 13 checks or couldn't be checked.
 - **Gemini reviews Python's coins** using closed 4h and 1d candles and says AGREE, DISAGREE or UNSURE. This
   opinion is untested, can be wrong, and doesn't change the checks, the result or any paper trades.
-- Gemini usually chooses its own stops and targets, so its ideas often fail the check that they match the
-  backtested rules. Watch-only coins don't have a signal yet, so they aren't recommended.
+- Watch-only coins don't have a signal yet, so they aren't recommended.
 - **The number of checks passed isn't a win rate or a chance of profit.** Some checks matter more than others.
 
 ## Previous signals
