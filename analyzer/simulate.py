@@ -7,16 +7,13 @@ from . import protections as P
 from . import strategy as S
 
 
-def simulate_signal(o, h, l, c, i, side, stop_dist, target_dist, hold_bars=C.MAX_HOLD_BARS, trail=None):
+def simulate_signal(o, h, l, c, i, side, stop_dist, target_dist, hold_bars=C.MAX_HOLD_BARS):
     """Simulate one signal from candle i, entering at the NEXT candle's open.
 
     Returns (entry, exit price, exit candle, reason), or None if it can't be completed.
     - If a candle touches both the stop and target, the STOP counts first.
     - If price opens past the stop, exit at that worse open price.
     - If price opens past the target, still use only the target price.
-    - trail: after each candle CLOSES, move the stop to this distance from the best price
-      so far (never backwards). A candle is always checked against the stop from before it.
-      An exit at a profit from the moved stop is called "trail".
     """
     n, e = len(o), i + 1
     if e >= n or not np.isfinite(o[e]):
@@ -25,22 +22,16 @@ def simulate_signal(o, h, l, c, i, side, stop_dist, target_dist, hold_bars=C.MAX
     stop, target = entry - side * stop_dist, entry + side * target_dist
     if min(stop, target) <= 0:
         return None
-    last, best = e + hold_bars - 1, entry
-
-    def stopped(price, reason):
-        return "trail" if side * (price - entry) > 0 else reason
+    last = e + hold_bars - 1
     for j in range(e, min(last, n - 1) + 1):
         if not np.isfinite(o[j]):
             continue  # missing candle: the next real open can still gap past the stop
         if side * (o[j] - stop) <= 0:
-            return entry, o[j], j, stopped(o[j], "stop_gap")
+            return entry, o[j], j, "stop_gap"
         if (l[j] <= stop) if side > 0 else (h[j] >= stop):
-            return entry, stop, j, stopped(stop, "stop")
+            return entry, stop, j, "stop"
         if (h[j] >= target) if side > 0 else (l[j] <= target):
             return entry, target, j, "target"
-        if trail:
-            best = max(best, h[j]) if side > 0 else min(best, l[j])
-            stop = max(stop, best - trail) if side > 0 else min(stop, best + trail)
     if last < n:
         j = last
         while not np.isfinite(c[j]):  # last candle missing: use the next real one
@@ -62,7 +53,7 @@ def build_events(symbol, f, funding, params, data_end, cost_mult=1.0, bar_ms=C.B
     rows = []
     for t, s in zip(sig.index, sig.itertuples(index=False)):
         res = simulate_signal(o, h, l, c, (int(t) - t0) // bar_ms, s.side, s.stop_dist, s.target_dist,
-                              C.MAX_HOLD_MS // bar_ms, s.stop_dist if params.get("trail") else None)
+                              C.MAX_HOLD_MS // bar_ms)
         if res is None or (res[3] == "data_end" and still_trading):
             continue  # the result isn't known yet
         entry, exit_, j, reason = res

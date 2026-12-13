@@ -10,7 +10,7 @@ import pandas as pd
 
 from . import config as C
 from . import strategy as S
-from .backtest import load_market, load_universe
+from .backtest import load_universe
 from .data import ms
 
 COINS = 12
@@ -18,11 +18,11 @@ CUTS = 8
 MAX_EMA_DIFF = 0.005  # 0.5%
 
 
-def cut_matches(f, fund, cut, market):
+def cut_matches(f, fund, cut):
     """Do the features and signals stay the same when later data is removed?"""
     raw = f[["open", "high", "low", "close", "quote_volume"]].iloc[:cut]
     end = int(raw.index[-1]) + C.BAR_MS
-    part = S.features(raw, fund[fund.index <= end], market=market)
+    part = S.features(raw, fund[fund.index <= end])
     try:
         pd.testing.assert_frame_equal(part, f.iloc[:cut], check_freq=False)
         for p in C.PARAM_GRID:
@@ -33,12 +33,12 @@ def cut_matches(f, fund, cut, market):
     return True
 
 
-def ema_difference(f, fund, market):
+def ema_difference(f, fund):
     """Biggest EMA difference when the data starts one year later, after the warm-up."""
     skip = 365 * 6
     if len(f) < skip + (C.MIN_HISTORY_DAYS + 30) * 6:
         return None
-    late = S.features(f[["open", "high", "low", "close", "quote_volume"]].iloc[skip:], fund, market=market)
+    late = S.features(f[["open", "high", "low", "close", "quote_volume"]].iloc[skip:], fund)
     late = late[late.days >= C.MIN_HISTORY_DAYS]
     cols = ["ema_fast", "ema_slow"]
     diff = (late[cols] / f.loc[late.index, cols] - 1).abs().max().max()
@@ -47,7 +47,6 @@ def ema_difference(f, fund, market):
 
 def main():
     coins, _, _ = load_universe(ms(C.HOLDOUT_START))
-    market = load_market(ms(C.HOLDOUT_START))
     rng = np.random.default_rng(11)
     usable = sorted(s for s, (f, _) in coins.items() if len(f) > C.MIN_HISTORY_DAYS * 6 + 500)
     names = ["BTCUSDT"] + [str(x) for x in rng.choice([s for s in usable if s != "BTCUSDT"],
@@ -59,9 +58,9 @@ def main():
         hits = [f.index.get_loc(t) + 1 for p in C.PARAM_GRID for t in S.signals(f, p).index[-1:]]
         for cut in set(hits) | set(int(x) for x in rng.integers(C.MIN_HISTORY_DAYS * 6, len(f), CUTS)):
             cuts += 1
-            if not cut_matches(f, fund, cut, market):
+            if not cut_matches(f, fund, cut):
                 bad.append((sym, cut))
-        d = ema_difference(f, fund, market)
+        d = ema_difference(f, fund)
         if d is not None:
             diffs[sym] = d
     worst = max(diffs.values()) if diffs else None

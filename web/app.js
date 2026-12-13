@@ -58,12 +58,12 @@ const checkList = (checks) => h("ul", { class: "checks one" }, checks.map((c) =>
 const meter = (passed, total) => h("div", { class: "meter", "aria-hidden": "true" },
   Array.from({ length: total }, (_, i) => h("i", { class: i < passed ? "on" : "" })));
 
-function levels(x, trail) {
+function levels(x) {
   const cell = (cls, label, value, result) => h("div", { class: cls },
     h("span", {}, label), h("strong", {}, price(value)), result && h("em", {}, result));
   return h("div", {},
     h("div", { class: "levels" },
-      cell("stop", trail ? "Stop (trails)" : "Stop", x.stop, signed(-x.planned_loss)),
+      cell("stop", "Stop", x.stop, signed(-x.planned_loss)),
       cell("mid", "Entry", x.entry),
       cell("target", "Target", x.target, signed(x.target_profit))));
 }
@@ -120,13 +120,13 @@ function opinionLine(o) {
 
 const warnNews = (coin) => coin.news && ["CAUTION", "AVOID"].includes(coin.news.verdict);
 
-function coinCard(coin, tf, trail) {
+function coinCard(coin, tf) {
   const problems = coin.number_problems, watch = coin.kind === "watch";
   const side = coin.side === "LONG" ? " long" : " short";
   return h("article", { class: "card coin" + side + (coin.tradeable && coin.rank === 1 ? " best" : "") },
     cardHead(coin, coinLabel(coin), false, coin.verdict),
     watch && watchNote(coin, tf),
-    levels(coin, trail),
+    levels(coin),
     // Problems and news warnings always stay visible.
     problems && problems.length > 0 && notice("bad", "Number check found a problem:", problems.join("; ")),
     warnNews(coin) && newsBox(coin.news),
@@ -182,7 +182,7 @@ function renderPython(r) {
   const out = [sectionHead("Python's 3 coins", info)];
   if (r.coins.some((c) => c.kind === "setup") && !r.reviewed) out.push(notice("", "Not reviewed.", "This scan has no news check yet."));
   if (r.review_error && r.coins.some((c) => c.kind === "setup")) out.push(notice("", "Gemini news check:", r.review_error));
-  out.push(r.coins.length ? h("div", { class: "coins" }, r.coins.map((c) => coinCard(c, r.timeframe, r.params && r.params.trail)))
+  out.push(r.coins.length ? h("div", { class: "coins" }, r.coins.map((c) => coinCard(c, r.timeframe)))
     : h("div", { class: "card" }, h("h3", {}, "No coins found"),
       h("p", { class: "label" }, "No coins passed the checks needed to be shown.")));
   return out;

@@ -114,9 +114,9 @@ def watch_level(f, params):
             and C.MIN_ATR_PCT <= atr_pct <= C.MAX_ATR_PCT and params["stop_atr"] * atr_pct <= C.MAX_STOP_PCT
             and len(recent) == params["breakout"] and recent[["high", "low"]].notna().all().all()):
         return None
-    if x.d_close > x.ema_slow and x.ema_fast > x.ema_slow and x.btc_trend == 1:
+    if x.d_close > x.ema_slow and x.ema_fast > x.ema_slow:
         side, level = 1, float(recent.high.max())
-    elif x.d_close < x.ema_slow and x.ema_fast < x.ema_slow and x.btc_trend == -1:
+    elif x.d_close < x.ema_slow and x.ema_fast < x.ema_slow:
         side, level = -1, float(recent.low.min())
     else:
         return None
@@ -209,17 +209,6 @@ def shortlist(setups, closes):
     return picked
 
 
-def load_market(client, now, symbols, timeframe, bar_close):
-    """BTC's daily features, for the BTC trend filter. Without them nothing can be checked."""
-    bar_ms = C.TIMEFRAMES[timeframe]
-    k = check_klines(update_klines(client, "BTCUSDT", now, symbols["BTCUSDT"]["onboardDate"], timeframe),
-                     "BTCUSDT", bar_ms)
-    k = k[k.index + bar_ms <= bar_close]
-    if k.empty or int(k.index[-1]) + bar_ms != bar_close:
-        raise DataError("BTCUSDT: the latest closed candle is missing")
-    return S.daily_features(S.to_grid(S.trim_dead(k), bar_ms), bar_ms)
-
-
 def run_scan(client, equity=C.START_EQUITY, history=(), timeframe=C.DEFAULT_TIMEFRAME):
     """history: closed paper trades, used for the loss protections."""
     bar_ms = C.TIMEFRAMES[timeframe]
@@ -233,7 +222,6 @@ def run_scan(client, equity=C.START_EQUITY, history=(), timeframe=C.DEFAULT_TIME
                   and now - symbols[s]["onboardDate"] >= C.MIN_HISTORY_DAYS * C.DAY_MS]
     if "BTCUSDT" not in candidates:
         raise DataError("BTCUSDT is missing from Binance's data")
-    market = load_market(client, now, symbols, timeframe, bar_close)
 
     setups, watch, closes, errors, removed = [], [], {}, {}, {}
     no_funding = pd.Series([0.0], index=[0])
@@ -246,7 +234,7 @@ def run_scan(client, equity=C.START_EQUITY, history=(), timeframe=C.DEFAULT_TIME
                 raise DataError("the latest closed candle is missing")
             grid = S.to_grid(S.trim_dead(k), bar_ms)
             # First pass without funding, so we only download funding for coins that need it.
-            f = S.features(grid, no_funding, bar_ms, market)
+            f = S.features(grid, no_funding, bar_ms)
             f["funding_24h"] = 0.0
             first = S.signals(f, params)
             if first.empty or int(first.index[-1]) + bar_ms != bar_close:
@@ -260,7 +248,7 @@ def run_scan(client, equity=C.START_EQUITY, history=(), timeframe=C.DEFAULT_TIME
             fund = update_funding(client, sym, now, symbols[sym]["onboardDate"])
             if fund.empty or now - int(fund.index[-1]) > 9 * 3_600_000:
                 raise DataError("funding data is out of date")
-            f = S.features(grid, fund, bar_ms, market)
+            f = S.features(grid, fund, bar_ms)
             sig = S.signals(f, params)
             if sig.empty or int(sig.index[-1]) + bar_ms != bar_close:
                 removed[sym] = "funding cost too high"

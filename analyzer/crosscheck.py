@@ -83,7 +83,6 @@ def entry_checks(f, side, params, timeframe=C.DEFAULT_TIMEFRAME):
     else:
         raise ValueError(f"Unknown strategy: {kind}")
     out.append(("Funding cost is low enough", side * x.funding_24h <= C.MAX_DAILY_FUNDING_COST))
-    out.append(("BTC's daily trend matches the direction", x.btc_trend == side))
     return out
 
 
@@ -109,13 +108,11 @@ def trade_checks(f, idea, side, params, book, tick, equity, timeframe=C.DEFAULT_
     ]
 
 
-def check_idea(client, info, idea, params, bar_close, equity, now, timeframe=C.DEFAULT_TIMEFRAME, market=None):
+def check_idea(client, info, idea, params, bar_close, equity, now, timeframe=C.DEFAULT_TIMEFRAME):
     """Return {"checks": [...]}, or {"error": why} if the coin couldn't be checked."""
     sym, side = idea["symbol"], 1 if idea["side"] == "LONG" else -1
     bar_ms = C.TIMEFRAMES[timeframe]
     try:
-        if market is None:
-            raise DataError("BTC's data isn't available, so the BTC trend can't be checked")
         if sym not in info:
             raise DataError("this coin isn't available")
         k = check_klines(load_klines(sym, timeframe), sym, bar_ms)  # already updated by the scan that just finished
@@ -128,7 +125,7 @@ def check_idea(client, info, idea, params, bar_close, equity, now, timeframe=C.D
         fund = update_funding(client, sym, now, info[sym]["onboardDate"])
         if fund.empty or now - int(fund.index[-1]) > 9 * 3_600_000:
             raise DataError("funding data is out of date")
-        f = S.features(grid, fund, bar_ms, market)
+        f = S.features(grid, fund, bar_ms)
         tick = next(float(x["tickSize"]) for x in info[sym]["filters"] if x["filterType"] == "PRICE_FILTER")
         book = client.get("/fapi/v1/ticker/bookTicker", symbol=sym)
         rows = (entry_checks(f, side, params, timeframe)
@@ -178,16 +175,10 @@ def run_and_save(result, gemini, equity, client=None):
     try:
         with data_lock():  # this can update the saved funding history
             now, info = client.server_time(), client.symbols()
-            try:
-                market = scan.load_market(client, now, info, timeframe, result["bar_close"])
-            except BlockedError:
-                raise
-            except (DataError, KeyError):
-                market = None  # each coin then shows that it couldn't be checked
             for name, ideas in (("python", coins), ("gemini", gemini.get("picks") or [])):
                 for x in ideas:
                     out[name][x["symbol"]] = check_idea(client, info, x, result["params"],
-                                                        result["bar_close"], equity, now, timeframe, market)
+                                                        result["bar_close"], equity, now, timeframe)
     except Exception as e:
         out["error"] = str(e)[:200] if isinstance(e, DataError) else f"The checks failed ({type(e).__name__})"
     if coins and out["error"] is None:

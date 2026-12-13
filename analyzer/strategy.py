@@ -40,11 +40,8 @@ def daily_features(df, bar_ms=C.BAR_MS):
     return out
 
 
-def features(df, funding, bar_ms=C.BAR_MS, market=None):
-    """df must already be trimmed and on the full grid of bar_ms candles.
-
-    market: daily_features of BTC, for the BTC trend filter. Without it there are no signals.
-    """
+def features(df, funding, bar_ms=C.BAR_MS):
+    """df must already be trimmed and on the full grid of bar_ms candles."""
     f = df.copy()
     f["close_time"] = f.index + bar_ms
     prev = f.close.shift(1)
@@ -69,8 +66,6 @@ def features(df, funding, bar_ms=C.BAR_MS, market=None):
         age = f.close_time.to_numpy() - d.index.to_numpy()[np.maximum(pos, 0)]
         f.loc[(pos < 0) | (age >= C.DAY_MS), list(d.columns)] = np.nan
 
-    f["btc_trend"] = btc_trend(market, f.close_time.to_numpy())
-
     # Funding paid by longs over the last 24h. No funding data means no signal.
     t = funding.index.to_numpy()
     cum = np.concatenate([[0.0], np.cumsum(funding.to_numpy())])
@@ -78,23 +73,6 @@ def features(df, funding, bar_ms=C.BAR_MS, market=None):
     hi, lo = np.searchsorted(t, ct, side="right"), np.searchsorted(t, ct - C.DAY_MS, side="right")
     f["funding_24h"] = np.where(hi > lo, cum[hi] - cum[lo], np.nan)
     return f
-
-
-def btc_trend(market, close_time):
-    """BTC's daily trend known at each close time: 1 up, -1 down, 0 neither, NaN unknown.
-
-    It uses the same definition as each coin's own daily trend, and only complete days.
-    """
-    out = np.full(len(close_time), np.nan)
-    if market is None or not len(market):
-        return out
-    idx = market.index.to_numpy()
-    pos = np.searchsorted(idx, close_time, side="right") - 1
-    m = market.iloc[np.maximum(pos, 0)]
-    up = ((m.d_close > m.ema_slow) & (m.ema_fast > m.ema_slow)).to_numpy()
-    down = ((m.d_close < m.ema_slow) & (m.ema_fast < m.ema_slow)).to_numpy()
-    known = (pos >= 0) & (close_time - idx[np.maximum(pos, 0)] < C.DAY_MS)
-    return np.where(known, np.where(up, 1.0, np.where(down, -1.0, 0.0)), np.nan)
 
 
 def signals(f, params):
@@ -137,9 +115,8 @@ def signals(f, params):
     else:
         raise ValueError(f"Unknown strategy: {kind}")
 
-    # Every strategy must follow BTC's daily trend: most coins move with BTC.
-    long &= common & (f.funding_24h <= C.MAX_DAILY_FUNDING_COST) & (f.btc_trend == 1)
-    short &= common & (-f.funding_24h <= C.MAX_DAILY_FUNDING_COST) & (f.btc_trend == -1)
+    long &= common & (f.funding_24h <= C.MAX_DAILY_FUNDING_COST)
+    short &= common & (-f.funding_24h <= C.MAX_DAILY_FUNDING_COST)
 
     side = pd.Series(np.where(long, 1, np.where(short, -1, 0)), index=f.index)
     hit = side != 0

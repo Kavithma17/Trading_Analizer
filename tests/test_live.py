@@ -144,15 +144,13 @@ def test_score_parts_add_up_to_the_real_score(values):
 
 def watch_frame(**changes):
     row = dict(high=105.0, low=95.0, close=100.0, atr=2.0, days=500.0, median_volume=1e9,
-               d_close=100.0, ema_fast=99.0, ema_slow=98.0, btc_trend=1.0)
+               d_close=100.0, ema_fast=99.0, ema_slow=98.0)
     return pd.DataFrame([{**row, **changes}] * 30)
 
 
 def test_watch_level_needs_a_trend_and_enough_volume():
     assert scan.watch_level(watch_frame(), BREAKOUT) == (1, 105.0, 2.5)
-    assert scan.watch_level(watch_frame(d_close=90.0, ema_fast=97.0, btc_trend=-1.0), BREAKOUT) == (-1, 95.0, 2.5)
-    assert scan.watch_level(watch_frame(d_close=90.0, ema_fast=97.0), BREAKOUT) is None  # against BTC's trend
-    assert scan.watch_level(watch_frame(btc_trend=0.0), BREAKOUT) is None
+    assert scan.watch_level(watch_frame(d_close=90.0, ema_fast=97.0), BREAKOUT) == (-1, 95.0, 2.5)
     assert scan.watch_level(watch_frame(d_close=90.0), BREAKOUT) is None        # mixed trend
     assert scan.watch_level(watch_frame(median_volume=1.0), BREAKOUT) is None
     assert scan.watch_level(watch_frame(ema_slow=np.nan), BREAKOUT) is None
@@ -179,16 +177,3 @@ def test_fill_list_shows_similar_coins_then_the_closest_watch_coins():
     assert near["target"] < near["entry"] < near["stop"] and near["planned_loss"] <= 50
     assert [x["symbol"] for x in fill([top], [top])] == ["NEAR", "FAR"]
     assert fill([top] * 3, [top, similar]) == []
-
-
-def test_paper_trailing_stop_moves_only_at_4h_closes_and_survives_a_restart():
-    bar = C.BAR_MS
-    t = {**TRADE, "target": 1000.0, "trail_dist": 5.0}
-    # Price reaches 120 during the first 4h candle. The stop stays at 95 until that candle closes.
-    assert paper.find_exit(t, [[60_000, 100, 120, 99, 118], [120_000, 118, 119, 96, 97]]) is None
-    assert t["stop"] == 95.0 and t["best"] == 120.0
-    # At the next 4h candle the stop moves to 115, so a fall to 110 exits at 115 for a profit.
-    assert paper.find_exit(t, [[bar, 116, 117, 110, 111]]) == (115.0, bar + 60_000, "trail")
-    # Trades opened before the trailing stop existed keep their fixed stop.
-    old = {**TRADE, "target": 1000.0}
-    assert paper.find_exit(old, [[60_000, 100, 120, 99, 118], [bar, 116, 117, 110, 111]]) is None

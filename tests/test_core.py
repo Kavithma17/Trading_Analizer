@@ -12,17 +12,7 @@ from analyzer.data import check_klines
 
 T0 = 1_609_459_200_000  # 2021-01-01 00:00 UTC
 PARAMS = {"kind": "breakout", "breakout": 20, "stop_atr": 2.0, "target_r": 2.0}
-KINDS = [C.PARAM_GRID[0], {"kind": "pullback", "rsi": 45, "stop_atr": 2.0, "target_r": 2.0},
-         {"kind": "reversion", "band": 2.0, "stop_atr": 2.0, "target_r": 1.0}]
-
-
-def market(n=3000):
-    """A fake BTC whose daily trend goes up and down every few months."""
-    t = np.arange(n)
-    close = 100 * np.exp(0.4 * np.sin(t / 300))
-    df = pd.DataFrame({"open": close, "high": close, "low": close, "close": close, "quote_volume": 1e9},
-                      index=pd.Index(T0 + t * C.BAR_MS, name="open_time"))
-    return S.daily_features(df)
+KINDS = [next(p for p in C.PARAM_GRID if p["kind"] == k) for k in ("breakout", "pullback", "reversion")]
 
 
 def fake_coin(n=3000, seed=1):
@@ -42,15 +32,14 @@ def fake_coin(n=3000, seed=1):
 def test_no_lookahead(params):
     """Adding future data must not change past features or signals."""
     df, fund = fake_coin()
-    m = market()
-    full = S.features(S.to_grid(df), fund, market=m)
+    full = S.features(S.to_grid(df), fund)
     full_sig = S.signals(full, params)
     assert len(full_sig) > 5 and set(full_sig.side) == {1, -1}
     assert full_sig.strength.between(0, 1).all()
     for cut in (1500, 1501, 1502, 1503, 1504, 1505, 2222, 2999):
         past = df.iloc[:cut]
         end = past.index[-1] + C.BAR_MS
-        part = S.features(S.to_grid(past), fund[fund.index <= end], market=m)
+        part = S.features(S.to_grid(past), fund[fund.index <= end])
         pd.testing.assert_frame_equal(part, full.iloc[:cut], check_freq=False)
         pd.testing.assert_frame_equal(S.signals(part, params), full_sig[full_sig.index <= past.index[-1]],
                                       check_freq=False)
@@ -133,7 +122,7 @@ def test_stop_loss_risks_half_percent_including_costs():
 
 def test_costs_lower_results_but_not_exits():
     df, fund = fake_coin()
-    f = S.features(S.to_grid(df), fund, market=market())
+    f = S.features(S.to_grid(df), fund)
     end = int(f.index[-1]) + C.BAR_MS
     a, b = M.build_events("X", f, fund, PARAMS, end), M.build_events("X", f, fund, PARAMS, end, 2.0)
     assert len(a) > 20
@@ -179,14 +168,13 @@ def test_other_timeframes_have_no_lookahead(timeframe):
     df, fund = fake_coin(n)
     df.index = pd.Index(T0 + np.arange(n) * bar_ms, name="open_time")
     fund.index = np.arange(T0, T0 + len(fund) * 8 * 3_600_000, 8 * 3_600_000)[:len(fund)]
-    m = S.daily_features(S.to_grid(df, bar_ms), bar_ms)
-    full = S.features(S.to_grid(df, bar_ms), fund, bar_ms, m)
+    full = S.features(S.to_grid(df, bar_ms), fund, bar_ms)
     assert full.ema_slow.notna().any()
     assert (full.close_time - full.index == bar_ms).all()
     for cut in (n // 2, n // 2 + 1, n - 1):
         past = df.iloc[:cut]
         end = past.index[-1] + bar_ms
-        part = S.features(S.to_grid(past, bar_ms), fund[fund.index <= end], bar_ms, m)
+        part = S.features(S.to_grid(past, bar_ms), fund[fund.index <= end], bar_ms)
         pd.testing.assert_frame_equal(part, full.iloc[:cut], check_freq=False)
 
 
@@ -203,38 +191,3 @@ def test_only_the_default_timeframe_can_be_approved(monkeypatch):
     for timeframe in set(C.TIMEFRAMES) - {C.DEFAULT_TIMEFRAME}:
         assert scan.load_verdict(timeframe)[0] is False
     assert scan.age_limit_min("15m") == 15 and scan.age_limit_min("4h") == C.LIVE_MAX_SIGNAL_AGE_MIN
-
-
-def test_signals_follow_btc_trend_and_need_it():
-    df, fund = fake_coin()
-    grid = S.to_grid(df)
-    with_btc = S.features(grid, fund, market=market())
-    sig = S.signals(with_btc, PARAMS)
-    assert len(sig) > 5
-    assert (with_btc.loc[sig.index, "btc_trend"] == sig.side).all()
-    assert S.signals(S.features(grid, fund), PARAMS).empty  # no BTC data means no signals
-
-
-def test_btc_trend_uses_only_finished_days():
-    m = market()
-    day_end = int(m.index[100])
-    before, at = S.btc_trend(m, np.array([day_end - 1, day_end]))
-    m2 = m.copy()
-    m2.iloc[100:, m2.columns.get_loc("d_close")] *= 10  # change the day that ends at day_end, and later
-    assert S.btc_trend(m2, np.array([day_end - 1]))[0] == before
-    assert np.isnan(S.btc_trend(m, np.array([day_end + 2 * C.DAY_MS + int(m.index[-1])]))[0])
-
-
-def test_trailing_stop_follows_price_and_never_looks_ahead():
-    # Long from 100 with a 10 stop: price climbs to 130, then falls back.
-    o, h, l, c = bars((100, 100, 100, 100), (100, 110, 99, 110), (110, 130, 109, 128), (128, 129, 115, 116))
-    # The stop moves to 100 after candle 1 and to 120 after candle 2, so candle 3 exits at 120.
-    assert M.simulate_signal(o, h, l, c, 0, 1, 10, 50, trail=10) == (100, 120, 3, "trail")
-    # Without a trail, the same prices don't exit.
-    assert M.simulate_signal(o, h, l, c, 0, 1, 10, 50)[3] in ("data_end", "time")
-    # A candle that makes a new high AND falls through the old stop uses the old stop only.
-    o, h, l, c = bars((100, 100, 100, 100), (100, 140, 95, 100))
-    assert M.simulate_signal(o, h, l, c, 0, 1, 10, 50, trail=10)[1:] == (100, 1, "data_end")
-    # Shorts trail the other way.
-    o, h, l, c = bars((100, 100, 100, 100), (100, 101, 80, 81), (81, 92, 80, 91))
-    assert M.simulate_signal(o, h, l, c, 0, -1, 10, 50, trail=10) == (100, 90, 2, "trail")

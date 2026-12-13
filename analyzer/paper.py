@@ -30,32 +30,18 @@ def load(research=False):
 
 
 def find_exit(trade, candles):
-    """candles: [open time, open, high, low, close] for each CLOSED minute, oldest first.
-
-    With a trailing stop (trail_dist), the stop moves only when a 4h candle closes, to
-    trail_dist from the best price so far, like in the backtest. The moved stop and best
-    price are saved in the trade, so a restart carries on from them.
-    """
+    """candles: [open time, open, high, low, close] for each CLOSED minute, oldest first."""
     side = 1 if trade["side"] == "LONG" else -1
-    stop, target, trail = trade["stop"], trade["target"], trade.get("trail_dist")
-    best = trade.get("best", trade["entry"])
-
-    def stopped(price, reason):
-        return "trail" if side * (price - trade["entry"]) > 0 else reason
+    stop, target = trade["stop"], trade["target"]
     for t, o, h, l, _ in candles:
-        if trail and t % C.BAR_MS == 0 and t > trade["entry_time"]:
-            stop = max(stop, best - trail) if side > 0 else min(stop, best + trail)
-            trade["stop"] = stop
         if side * (o - stop) <= 0:
-            return o, t, stopped(o, "stop_gap")
+            return o, t, "stop_gap"
         if t >= trade["exit_by"]:
             return o, t, "time"
         if (l <= stop) if side > 0 else (h >= stop):
-            return stop, t + MINUTE, stopped(stop, "stop")
+            return stop, t + MINUTE, "stop"
         if (h >= target) if side > 0 else (l <= target):
             return target, t + MINUTE, "target"
-        if trail:
-            best = trade["best"] = max(best, h) if side > 0 else min(best, l)
     return None
 
 
@@ -119,9 +105,8 @@ def maybe_open(state, scan, research=False):
         return False
     entry_time = scan["scanned_at"]
     # Start with the next full minute: this minute includes prices from before entry.
-    trail = abs(best["entry"] - best["stop"]) if (scan.get("params") or {}).get("trail") else None
     state["open"] = {**best, "entry_time": entry_time, "checked_to": (entry_time // MINUTE + 1) * MINUTE,
-                     "proven": bool(scan["approved"]), "trail_dist": trail, "first_stop": best["stop"]}
+                     "proven": bool(scan["approved"])}
     state["last_bar"] = scan["bar_close"]
     return True
 

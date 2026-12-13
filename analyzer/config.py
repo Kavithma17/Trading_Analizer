@@ -61,18 +61,17 @@ RSI_BARS = 14
 BAND_BARS = 20
 MAX_RANGE_GAP = 0.03            # range strategy: daily EMAs must be within 3%
 
-# Version 2 of the rules, decided on 2026-12-13 BEFORE testing them. Three changes, all
-# standard trend-following practice rather than fitted to the old results:
-#  1. Every trade must follow BTC's daily trend (see strategy.features and strategy.signals).
-#  2. Breakout only. Switching between three strategies each quarter mostly chased noise.
-#  3. A trailing stop ("trail") follows the price by the starting stop distance, so winners
-#     can keep running. The target becomes a far-away cap at 5x the stop distance.
-# Only one group of settings is used at a time, chosen from past data.
+# Three strategies. Only one group of settings is used at a time, chosen from past data.
 # Small on purpose: more combinations make lucky results more likely.
-# The pullback and reversion rules are kept in strategy.py but aren't in the grid.
 PARAM_GRID = [
-    {"kind": "breakout", "breakout": b, "stop_atr": s, "target_r": 5.0, "trail": True}
-    for b in (20, 55) for s in (2.0, 3.0)
+    {"kind": "breakout", "breakout": b, "stop_atr": s, "target_r": t}
+    for b in (20, 55) for s in (2.0, 3.0) for t in (2.0, 3.0)
+] + [
+    {"kind": "pullback", "rsi": r, "stop_atr": 2.0, "target_r": t}
+    for r in (35, 45) for t in (2.0, 3.0)
+] + [
+    {"kind": "reversion", "band": b, "stop_atr": 2.0, "target_r": t}
+    for b in (2.0, 2.5) for t in (1.0, 1.5)
 ]
 
 # ---- Loss protections: the same in the backtest and paper trading ----

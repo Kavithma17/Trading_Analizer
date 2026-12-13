@@ -9,7 +9,7 @@ from analyzer import crosscheck as X
 from analyzer import gemini_scan, review, scan, state
 from analyzer import strategy as S
 from analyzer.binance import DataError
-from test_core import fake_coin, market
+from test_core import fake_coin
 
 BAR = 1_800_000_000_000 // C.BAR_MS * C.BAR_MS
 MINUTE = 60_000
@@ -30,7 +30,7 @@ def safe_files(tmp_path, monkeypatch):
 @pytest.mark.parametrize("params", C.PARAM_GRID, ids=str)
 def test_checks_match_the_real_signal_code(params):
     df, fund = fake_coin()
-    f = S.features(S.to_grid(df), fund * 8, market=market())  # bigger funding rates, so that check sometimes fails
+    f = S.features(S.to_grid(df), fund * 8)  # bigger funding rates, so that check sometimes fails
     real = S.signals(f, params).side
     rng = np.random.default_rng(3)
     rows = {f.index.get_loc(t) for t in real.index[:40]} | {int(i) for i in rng.integers(100, len(f), 60)}
@@ -38,7 +38,7 @@ def test_checks_match_the_real_signal_code(params):
     for i in rows:
         for side in (1, -1):
             checks = X.entry_checks(f.iloc[:i + 1], side, params)
-            assert len(checks) == 8
+            assert len(checks) == 7
             passed = all(ok for _, ok in checks)
             assert passed == (real.get(f.index[i], 0) == side), (i, side, checks)
             found += passed
