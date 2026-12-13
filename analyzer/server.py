@@ -55,7 +55,10 @@ def create_app(job):
         # Other websites can't send this header, so they can't start scans in the background.
         if request.headers.get("x-scanner") != "dashboard":
             return JSONResponse({"detail": "Start scans from the dashboard"}, status_code=403)
-        if job.running() or is_busy() or not job.start():
+        timeframe = request.query_params.get("timeframe", C.DEFAULT_TIMEFRAME)
+        if timeframe not in C.TIMEFRAMES:
+            return JSONResponse({"detail": "Unknown timeframe"}, status_code=400)
+        if job.running() or is_busy() or not job.start(timeframe):
             return JSONResponse({"detail": "Another scan or data update is already running"}, status_code=409)
         return JSONResponse({"started": True})
 

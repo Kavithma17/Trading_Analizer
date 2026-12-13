@@ -85,7 +85,8 @@ def scan_text():
     r = state.scan_view()
     if r is None:
         return "No results yet. Send /scan to start a scan."
-    out = [f"{r['status']}: {r['message']}", f"Scanned: {when(r['scanned_at'])}"]
+    tf = r.get("timeframe", "4h")
+    out = [f"{r['status']}: {r['message']}", f"Scanned: {when(r['scanned_at'])} ({tf} candles)"]
     if r["status"] == "DATA ERROR":
         return "\n".join(out + ["Don't use any earlier signal."])
     if r["coins"] and not r["usable"]:
@@ -93,7 +94,7 @@ def scan_text():
     for x in r["coins"]:
         out.append(f"\n#{x['rank']} {x['symbol']} {x['side']}\n{x['label']}\n{verdict_text(x)}")
         if x["kind"] == "watch":
-            out.append(f"Needs a 4h close {'above' if x['side'] == 'LONG' else 'below'} {x['entry']:g}, "
+            out.append(f"Needs a {tf} close {'above' if x['side'] == 'LONG' else 'below'} {x['entry']:g}, "
                        "plus every other rule. The prices below are estimates.")
         average = "none" if x["backtest_average"] is None else f"{x['backtest_average']:+.2f} USDT"
         score = "none yet" if x["score"] is None else f"{x['score']}/100"
@@ -111,9 +112,9 @@ def scan_text():
     if r["coins"]:
         out.append("\nProfit and loss don't include funding or price gaps. Scores and ratings aren't chances "
                    "of winning.")
-    t = state.timing()
+    t = state.timing(timeframe=tf)
     if t["too_old"]:
-        out.append(f"\nSignals from the last 4h candle are too old to use. The next candle closes at "
+        out.append(f"\nSignals from the last {tf} candle are too old to use. The next candle closes at "
                    f"{when(t['next_close'])}. Scan soon after that.")
     return "\n".join(out)
 

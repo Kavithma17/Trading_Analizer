@@ -55,8 +55,8 @@ def test_lock_is_released_if_a_program_crashes(tmp_path):
 
 def test_only_one_scan_starts_even_if_pressed_twice():
     j = job.ScanJob()
-    assert j.start(python("import time; time.sleep(2)"))
-    assert not j.start(python("pass"))
+    assert j.start(command=python("import time; time.sleep(2)"))
+    assert not j.start(command=python("pass"))
     assert j.running()
     j.proc.wait()
     assert not j.running() and j.failure() is None
@@ -64,7 +64,7 @@ def test_only_one_scan_starts_even_if_pressed_twice():
 
 def test_crash_is_shown_but_a_saved_error_is_not_shown_twice():
     j = job.ScanJob()
-    j.start(python("raise RuntimeError('scan broke')"))
+    j.start(command=python("raise RuntimeError('scan broke')"))
     j.proc.wait()
     assert "scan broke" in j.failure()
     job.LATEST.write_text("{}")  # the scan saved its own DATA ERROR

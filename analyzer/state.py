@@ -22,11 +22,12 @@ def read(path):
     return None
 
 
-def timing(now_ms=None):
-    """When the next 4h candle closes, and whether signals from the last one are too old."""
+def timing(now_ms=None, timeframe=C.DEFAULT_TIMEFRAME):
+    """When the next candle closes, and whether signals from the last one are too old."""
     now_ms = time.time() * 1000 if now_ms is None else now_ms
-    bar = int(now_ms // C.BAR_MS * C.BAR_MS)
-    return {"next_close": bar + C.BAR_MS, "too_old": now_ms - bar > C.LIVE_MAX_SIGNAL_AGE_MIN * 60_000}
+    bar_ms = C.TIMEFRAMES[timeframe]
+    bar = int(now_ms // bar_ms * bar_ms)
+    return {"next_close": bar + bar_ms, "too_old": now_ms - bar > scan.age_limit_min(timeframe) * 60_000}
 
 
 def coin_label(kind, rank, usable):
@@ -64,9 +65,11 @@ def idea_verdict(cross, source, x, tradeable, approved, now_ms):
         return {"recommended": False, "result": "NOT RECOMMENDED", "passed": None, "total": None,
                 "summary": "Not checked", "checks": [], "why": f"Couldn't check it: {why}"}
     age_min = (now_ms - cross["bar_close"]) / 60_000
+    timeframe = cross.get("timeframe", C.DEFAULT_TIMEFRAME)
+    limit = scan.age_limit_min(timeframe)
     checks = [*row["checks"],
-              {"name": f"Scan's 4h candle closed within the last {C.LIVE_MAX_SIGNAL_AGE_MIN} minutes",
-               "ok": 0 <= age_min <= C.LIVE_MAX_SIGNAL_AGE_MIN},
+              {"name": f"Scan's {timeframe} candle closed within the last {limit} minutes",
+               "ok": 0 <= age_min <= limit},
               {"name": "Strategy passed its backtest", "ok": bool(approved)}]
     failed = [c["name"] for c in checks if not c["ok"]]
     good = not failed and bool(tradeable)
@@ -88,11 +91,12 @@ def scan_view(now_ms=None):
     if s is None:
         return None
     now_ms = time.time() * 1000 if now_ms is None else now_ms
-    approved = scan.load_verdict()[0]
+    timeframe = s.get("timeframe", C.DEFAULT_TIMEFRAME)
+    approved = scan.load_verdict(timeframe)[0]
     status, message, usable = s["status"], s["message"], False
     if status in ("LONG", "SHORT"):
         age_min = (now_ms - s["bar_close"]) / 60_000
-        usable = bool(approved and s["approved"] and s["fresh"] and 0 <= age_min <= C.LIVE_MAX_SIGNAL_AGE_MIN)
+        usable = bool(approved and s["approved"] and s["fresh"] and 0 <= age_min <= scan.age_limit_min(timeframe))
         if not usable:
             status, message = "NO TRADE", "This signal has expired or is no longer approved"
     elif status != "DATA ERROR":
@@ -116,6 +120,7 @@ def scan_view(now_ms=None):
                       "opinion": cross["opinions"].get(x["symbol"]) if cross else None,
                       "number_problems": rev["number_problems"].get(x["symbol"]) if rev else None})
     return {"status": status, "message": message, "usable": usable, "scanned_at": s["scanned_at"],
+            "timeframe": timeframe, "approved": approved,
             "coins_checked": s.get("coins_checked"), "params": s.get("params"), "coins": coins,
             "opinion_error": cross.get("opinion_error") if cross else None,
             "reviewed": rev is not None, "review_error": rev.get("gemini_error") if rev else None,
@@ -168,7 +173,8 @@ def gemini_view(now_ms=None):
     now_ms = time.time() * 1000 if now_ms is None else now_ms
     age_min = (now_ms - g["scanned_at"]) / 60_000
     expired = not 0 <= age_min <= C.LIVE_MAX_SIGNAL_AGE_MIN
-    cross, approved = cross_data(latest["scanned_at"]), scan.load_verdict()[0]
+    cross = cross_data(latest["scanned_at"])
+    approved = scan.load_verdict(latest.get("timeframe", C.DEFAULT_TIMEFRAME))[0]
     # Gemini's idea needs Python to have a current signal for the same coin and direction.
     python = (scan_view(now_ms) or {"coins": []}) if g["picks"] else {"coins": []}
     signals = {(c["symbol"], c["side"]) for c in python["coins"] if c["tradeable"]}
@@ -182,7 +188,7 @@ def gemini_view(now_ms=None):
 
 
 def history_view(limit=100):
-    """Past signals, newest first: one row for each coin, direction and 4h candle.
+    """Past signals, newest first: one row for each coin, direction, timeframe and candle.
 
     The prices are from when the signal was first seen. These are records, never current signals.
     """
@@ -193,8 +199,9 @@ def history_view(limit=100):
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             r = json.loads(line)
-            groups.setdefault((r["symbol"], r["side"], r["bar_close"]), []).append((r["scanned_at"], r))
-        except (ValueError, KeyError, TypeError):
+            tf = r.get("timeframe", C.DEFAULT_TIMEFRAME)  # older records were all 4h
+            groups.setdefault((r["symbol"], r["side"], tf, r["bar_close"]), []).append((r["scanned_at"], r))
+        except (ValueError, KeyError, TypeError, AttributeError):
             continue  # skip a damaged line, such as one cut off by a crash
     latest = (read(scan.LATEST) or {}).get("scanned_at")
     out = []
@@ -205,6 +212,7 @@ def history_view(limit=100):
             continue
         out.append({**{k: first[k] for k in ("symbol", "side", "entry", "stop", "target", "planned_loss", "score",
                                              "bar_close")},
+                    "timeframe": first.get("timeframe", C.DEFAULT_TIMEFRAME),
                     "target_profit": money(first, None)["target_profit"],
                     "first_seen": seen[0][0], "last_seen": seen[-1][0], "times_seen": len({t for t, _ in seen}),
                     "in_latest": seen[-1][0] == latest,
@@ -220,6 +228,9 @@ def full_state(job, busy):
     # Don't show an older result during a scan, or after a scan that didn't finish.
     return {"approved": approved, "reason": reason, "running": running, "busy": busy,
             "progress": {"fraction": fraction, "message": message}, "failure": failure, **timing(),
+            "timeframes": list(C.TIMEFRAMES), "default_timeframe": C.DEFAULT_TIMEFRAME,
+            "timing": {tf: timing(timeframe=tf) for tf in C.TIMEFRAMES},
+            "scan_timeframe": getattr(job, "timeframe", None) if running else None,
             "scan": None if running or failure else scan_view(),
             "gemini": None if running or failure else gemini_view(),
             "backtest": backtest_view(), "history": history_view()}

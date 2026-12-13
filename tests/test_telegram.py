@@ -22,7 +22,7 @@ def safe_files(tmp_path, monkeypatch):
     monkeypatch.setattr(review, "REVIEW", tmp_path / "review.json")
     monkeypatch.setattr(review, "LOG", tmp_path / "log.jsonl")
     monkeypatch.setattr(state, "VERDICT", tmp_path / "verdict.json")
-    monkeypatch.setattr(scan, "load_verdict", lambda: (True, {}, "ok"))
+    monkeypatch.setattr(scan, "load_verdict", lambda timeframe="4h": (True, {}, "ok"))
 
 
 def save_scan(**changes):
@@ -40,7 +40,7 @@ def test_signal_is_usable_only_while_fresh_and_approved(monkeypatch):
     save_scan(approved=False)
     assert state.scan_view(BAR + 5 * MINUTE)["status"] == "NO TRADE"
     save_scan()
-    monkeypatch.setattr(scan, "load_verdict", lambda: (False, {}, "failed"))
+    monkeypatch.setattr(scan, "load_verdict", lambda timeframe="4h": (False, {}, "failed"))
     assert state.scan_view(BAR + 5 * MINUTE)["status"] == "NO TRADE"
 
 
