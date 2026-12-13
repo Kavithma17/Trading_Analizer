@@ -332,7 +332,7 @@ def scan_and_save(client=None, equity=C.START_EQUITY, history=(), timeframe=C.DE
 
 
 def main():
-    from . import crosscheck, gemini_scan
+    from . import crosscheck
     from .paper import load
     from .review import review_and_save, show
     ap = argparse.ArgumentParser()
@@ -358,14 +358,9 @@ def main():
     if r["shortlist"]:
         save_progress(1, 1, "Checking the news with Gemini (up to about 4 minutes if it's slow)...")
         show(review_and_save(r))
-    # This runs last and never gets r["shortlist"], so it can't affect or copy Python's picks.
-    ideas = gemini_scan.run_and_save(
-        r["scanned_at"], account["equity"],
-        progress=lambda n: save_progress(1, 1, f"Gemini is making its own picks (step {n})..."))
-    gemini_scan.show(ideas)
-    # Both lists are final now, so checking them can't change either one.
-    save_progress(1, 1, "Cross-checking Python's and Gemini's coins...")
-    crosscheck.run_and_save(r, ideas, account["equity"])
+    # Python's list is final now, so the checks and Gemini's opinion can't change it.
+    save_progress(1, 1, "Cross-checking Python's coins and asking Gemini's opinion...")
+    crosscheck.run_and_save(r, {"picks": []}, account["equity"])
     crosscheck.show()
 
 

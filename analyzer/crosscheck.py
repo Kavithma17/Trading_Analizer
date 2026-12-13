@@ -1,12 +1,13 @@
-"""Cross-check both lists. This can't change the scans or open trades.
+"""Cross-check Python's coins. This can't change the scan or open trades.
 
-1. Python runs the same checks on its own coins and on Gemini's ideas.
-2. Gemini gives an opinion on Python's coins. It's shown separately and never counts as a check.
+1. Python runs the same checks on every coin it chose.
+2. Gemini gives an opinion on those coins. It's shown separately and never counts as a check.
 
 Two more checks, signal age and backtest approval, run each time the results are shown
 (see state.py), because they can change after the scan.
 """
 import json
+import time
 
 import numpy as np
 
@@ -15,11 +16,11 @@ from . import scan
 from . import strategy as S
 from .binance import BlockedError, Client, DataError
 from .data import check_klines, load_klines, update_funding, write_json
-from .gemini_scan import closed_candles
 from .lock import data_lock
 from .review import DEFAULT_MODEL, ReviewError, ask_gemini, check_numbers, setting
 
 OPINIONS = ("AGREE", "DISAGREE", "UNSURE")
+CANDLES = 50  # closed candles sent to Gemini for each timeframe
 SCHEMA = {
     "type": "object",
     "properties": {"reviews": {"type": "array", "items": {
@@ -137,6 +138,20 @@ def check_idea(client, info, idea, params, bar_close, equity, now, timeframe=C.D
         return {"side": idea["side"], "error": str(e)[:200] or "the data isn't available"}
 
 
+def closed_candles(client, symbol, interval):
+    """The newest closed candles. Raises DataError if any are missing."""
+    step = {"1h": 1, "4h": 4, "1d": 24}[interval] * 3_600_000
+    last_open = client.server_time() // step * step - step  # the newest candle that has closed
+    first_open = last_open - (CANDLES - 1) * step
+    rows = client.klines(symbol, interval, first_open, last_open, limit=CANDLES)
+    if [int(r[0]) for r in rows] != [first_open + i * step for i in range(CANDLES)]:
+        raise DataError(f"{symbol}: some {interval} candles are missing")
+    return {"symbol": symbol, "interval": interval,
+            "columns": ["open_time_utc", "open", "high", "low", "close", "volume_million_usdt"],
+            "candles": [[time.strftime("%Y-%m-%d %H:%M", time.gmtime(int(r[0]) / 1000)),
+                         *(float(x) for x in r[1:5]), round(float(r[7]) / 1e6, 3)] for r in rows]}
+
+
 def parse_opinions(text, symbols):
     """Reject the whole reply if it's incomplete or reviews the wrong coins."""
     try:
@@ -197,12 +212,11 @@ def run_and_save(result, gemini, equity, client=None):
 
 def show():
     from . import state  # imported here because state also imports this file
-    python, gemini = state.scan_view() or {}, state.gemini_view() or {}
+    python = state.scan_view() or {}
     print("\nCROSS-CHECK")
-    for source, coins in (("Python", python.get("coins", [])), ("Gemini", gemini.get("picks", []))):
-        for x in coins:
-            v, opinion = x["verdict"], x.get("opinion")
-            note = f" | Gemini's opinion: {opinion['opinion']}" if opinion else ""
-            print(f"  {source} #{x['rank']} {x['symbol']} {x['side']}: {v['summary']} - {v['result']}{note}")
+    for x in python.get("coins", []):
+        v, opinion = x["verdict"], x.get("opinion")
+        note = f" | Gemini's opinion: {opinion['opinion']}" if opinion else ""
+        print(f"  #{x['rank']} {x['symbol']} {x['side']}: {v['summary']} - {v['result']}{note}")
     if python.get("opinion_error"):
         print("  Gemini's opinion:", python["opinion_error"].encode("ascii", "replace").decode())

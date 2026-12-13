@@ -43,8 +43,6 @@ def watch(rank, symbol, distance=0.01):
 
 def page_state(**changes):
     metrics = {"trades": 2, "avg_r": -0.1, "win_rate": 0.5, "profit_factor": 0.9, "return": -0.01, "max_drawdown": 0.02}
-    pick = {**LEVELS, "rank": 1, "symbol": "GEMUSDT", "opinion_score": 50, "reason": "Gemini reason",
-            "intervals": ["1d", "4h"], "verdict": VERDICT}
     return {
         "approved": False, "reason": "Walk-forward test failed; the holdout data was not used", "running": False,
         "busy": False, "progress": {"fraction": 0, "message": ""}, "failure": None, "next_close": NOW + 4_000_000,
@@ -55,8 +53,6 @@ def page_state(**changes):
                  "params": {"kind": "breakout"}, "reviewed": True, "review_error": None, "opinion_error": None,
                  "coins": [coin(1, "AAAUSDT"), watch(2, "BBBUSDT"), watch(3, "CCCUSDT", -0.01)],
                  "removed": {"DDDUSDT": "price moved"}, "errors": {"EEEUSDT": "offline"}},
-        "gemini": {"scanned_at": NOW, "model": "m", "error": None, "coins_checked": ["GEMUSDT"], "data_calls": 2,
-                   "expired": True, "picks": [pick]},
         "history": [{**LEVELS, "symbol": "OLDUSDT", "score": None, "bar_close": NOW, "timeframe": "4h", "first_seen": NOW,
                      "last_seen": NOW, "times_seen": 1, "in_latest": False, "approved": False, "approximate": True}],
         "backtest": {"walk_forward": metrics, "stress": metrics, "holdout": None,
@@ -80,19 +76,17 @@ def test_every_kind_of_result_loads_without_errors():
     good = {**VERDICT, "recommended": True, "passed": 1, "total": 1, "checks": [{"name": "Rule A", "ok": True}]}
     out = run_page({
         "normal": page_state(),
-        "no_gemini": page_state(gemini=None),
-        "gemini_error": page_state(gemini={**page_state()["gemini"], "error": "busy", "picks": []}),
         "warnings": page_state(scan={**base, "opinion_error": "busy", "coins": [
             coin(1, "AAAUSDT", news=news("AVOID"), number_problems=["wrong stop"]),
             coin(2, "BBBUSDT", "similar", news=None)]}),
-        "no_coins": page_state(scan={**base, "coins": []}, gemini=None),
-        "data_error": page_state(gemini=None, scan={
+        "no_coins": page_state(scan={**base, "coins": []}),
+        "data_error": page_state(scan={
             **base, "status": "DATA ERROR", "message": "offline", "params": None, "coins_checked": None,
             "coins": [], "removed": {}, "errors": {}}),
-        "running": page_state(running=True, scan=None, gemini=None, progress={
+        "running": page_state(running=True, scan=None, progress={
             "fraction": 1, "message": "Gemini is making its own picks (step 2)..."}),
-        "failed": page_state(failure="Traceback", scan=None, gemini=None),
-        "empty": page_state(scan=None, gemini=None, history=[], backtest=None),
+        "failed": page_state(failure="Traceback", scan=None),
+        "empty": page_state(scan=None, history=[], backtest=None),
         "approved": page_state(approved=True, scan={
             **base, "status": "LONG", "message": "Best setup", "usable": True,
             "coins": [coin(1, "AAAUSDT", tradeable=True, verdict=good)]}),
@@ -104,7 +98,7 @@ def test_every_kind_of_result_loads_without_errors():
 
     normal = out["normal"]["text"]
     assert out["normal"]["tone"] == "neutral" and "No trade right now" not in json.dumps(normal)
-    for text in ("4 coins checked", "Old ideas", "Waiting for a 4h close below 100 (1.0% away)",
+    for text in ("3 coins checked", "Waiting for a 4h close below 100 (1.0% away)",
                  "Price is past 100", "Checks: not available", "Checks: 1 of 2 passed", "Gemini is unsure"):
         assert text in normal["results"], text
     for text in ("Research only", "research only", "Untested", "Not recommended", "paper trading only"):
