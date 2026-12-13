@@ -48,14 +48,16 @@ def page_state(**changes):
     return {
         "approved": False, "reason": "Walk-forward test failed; the holdout data was not used", "running": False,
         "busy": False, "progress": {"fraction": 0, "message": ""}, "failure": None, "next_close": NOW + 4_000_000,
-        "too_old": True,
+        "too_old": True, "timeframes": ["15m", "1h", "4h", "1d"], "default_timeframe": "4h", "scan_timeframe": None,
+        "timing": {tf: {"next_close": NOW + 600_000, "too_old": False} for tf in ("15m", "1h", "4h", "1d")},
         "scan": {"status": "NO TRADE", "message": "m", "usable": False, "scanned_at": NOW, "coins_checked": 98,
+                 "timeframe": "4h", "approved": False,
                  "params": {"kind": "breakout"}, "reviewed": True, "review_error": None, "opinion_error": None,
                  "coins": [coin(1, "AAAUSDT"), watch(2, "BBBUSDT"), watch(3, "CCCUSDT", -0.01)],
                  "removed": {"DDDUSDT": "price moved"}, "errors": {"EEEUSDT": "offline"}},
         "gemini": {"scanned_at": NOW, "model": "m", "error": None, "coins_checked": ["GEMUSDT"], "data_calls": 2,
                    "expired": True, "picks": [pick]},
-        "history": [{**LEVELS, "symbol": "OLDUSDT", "score": None, "bar_close": NOW, "first_seen": NOW,
+        "history": [{**LEVELS, "symbol": "OLDUSDT", "score": None, "bar_close": NOW, "timeframe": "4h", "first_seen": NOW,
                      "last_seen": NOW, "times_seen": 1, "in_latest": False, "approved": False, "approximate": True}],
         "backtest": {"walk_forward": metrics, "stress": metrics, "holdout": None,
                      "by_side": {"long": metrics, "short": metrics}, "by_strategy": {"breakout": metrics},
@@ -101,26 +103,30 @@ def test_every_kind_of_result_loads_without_errors():
         assert "undefined" not in shown and "[object" not in shown and "NaN" not in shown, name
 
     normal = out["normal"]["text"]
-    assert out["normal"]["status"] == "NO TRADE" and "failed its backtest" in normal["message"]
-    for text in ("No coins are recommended", "Research only", "Untested", "Old ideas", "No signal yet",
-                 "Not checked", "1 of 2 checks", "-0.32 USDT per trade", "Not recommended"):
+    assert out["normal"]["tone"] == "neutral" and "No trade right now" not in json.dumps(normal)
+    for text in ("4 coins checked", "Old ideas", "Waiting for a 4h close below 100 (1.0% away)",
+                 "Price is past 100", "Checks: not available", "Checks: 1 of 2 passed", "Gemini is unsure"):
         assert text in normal["results"], text
-    assert "not trades to take now" in normal["history"] and "not approved" in normal["backtest"]
-    assert "0 of 4 coins" in normal["facts"]
+    for text in ("Research only", "research only", "Untested", "Not recommended", "paper trading only"):
+        assert text not in json.dumps(normal), text
+    for text in ("Strategy's backtest average", "Estimated loss or profit", "No news check"):
+        assert text not in normal["results"], text
+    assert "OLD USDT" in normal["history"] and "not trades to take now" not in normal["history"]
+    assert "Last scan" in normal["facts"] and "Recommended" not in normal["facts"] and "Strategy" not in normal["facts"]
 
     warnings = out["warnings"]["text"]["results"]
     assert warnings.count("news reason AVOID") == 1 and "wrong stop" in warnings
-    assert (out["data_error"]["status"], out["data_error"]["tone"]) == ("DATA ERROR", "bad")
+    assert out["data_error"]["tone"] == "bad" and "offline" in out["data_error"]["text"]["results"]
     assert "recommended" not in out["data_error"]["text"]["results"].lower()
     assert out["running"]["tone"] == "busy" and "AAA" not in out["running"]["text"]["results"]
     assert "Don't use any older signal" in out["failed"]["text"]["results"]
     assert out["approved"]["tone"] == "good"
-    assert "Recommended (paper trading only)" in out["approved"]["text"]["results"]
+    assert "✓ Recommended" in out["approved"]["text"]["results"]
 
 
 def test_page_errors_are_not_shown_as_connection_errors():
     broken = page_state()
     del broken["scan"]["coins"]
     page = run_page({"x": broken})["x"]
-    assert page["status"] == "Page error" and page["offline"] and page["errors"]
+    assert page["tone"] == "bad" and page["offline"] and page["errors"]
     assert page["text"]["results"] == ""

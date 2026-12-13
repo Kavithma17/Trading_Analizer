@@ -30,8 +30,11 @@ async function run(state, tab) {
   const html = fs.readFileSync(path.join(__dirname, "../web/index.html"), "utf8");
   for (const m of html.matchAll(/id="([^"]+)"/g)) ids[m[1]] = new El("div");
   const make = (tag) => new El(tag);
+  const radios = [...html.matchAll(/name="timeframe" value="([^"]+)"( checked)?/g)].map((m) =>
+    Object.assign(make("input"), { value: m[1], checked: Boolean(m[2]), disabled: false }));
   const context = {
     document: { getElementById: (id) => ids[id] || null, createElement: make, createElementNS: (ns, tag) => make(tag),
+      querySelectorAll: () => radios,
       addEventListener() {}, documentElement: make("html"), hidden: false },
     location: { hash: "#" + tab, search: "" }, history: { replaceState() {} },
     localStorage: { getItem: () => null, setItem() {} }, getComputedStyle: () => ({ colorScheme: "light" }),
@@ -41,13 +44,13 @@ async function run(state, tab) {
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../web/app.js"), "utf8"), context, { filename: "app.js" });
   await new Promise((r) => setTimeout(r, 30));
-  const text = Object.fromEntries(["results", "history", "backtest", "facts", "message", "steps"].map((k) => [k, ids[k].textContent]));
-  return { status: ids.status.textContent, tone: ids.hero.dataset.tone, offline: !ids.offline.hidden, text, errors };
+  const text = Object.fromEntries(["results", "history", "facts", "steps"].map((k) => [k, ids[k].textContent]));
+  return { tone: ids.hero.dataset.tone, offline: !ids.offline.hidden, text, errors };
 }
 
 (async () => {
   const states = JSON.parse(fs.readFileSync(0, "utf8"));
   const out = {};
-  for (const [name, s] of Object.entries(states)) out[name] = await run(s, "backtest");
+  for (const [name, s] of Object.entries(states)) out[name] = await run(s, "history");
   process.stdout.write(JSON.stringify(out));
 })();

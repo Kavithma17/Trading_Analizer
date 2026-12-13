@@ -3,10 +3,19 @@
 // Gemini's replies are untrusted.
 
 const $ = (id) => document.getElementById(id);
-const TABS = ["results", "history", "backtest"];
+const TABS = ["results", "history"];
 let state = null;
 let shown = {};
 let timer = null;
+
+// The timeframe the next scan will use. The backtest only covers the server's default (4h).
+const TF_KEY = "scanner-timeframe";
+const tfInputs = () => [...document.querySelectorAll('input[name="timeframe"]')];
+const chosenTf = () => (tfInputs().find((x) => x.checked) || { value: "4h" }).value;
+function pickTf(value) {
+  const input = tfInputs().find((x) => x.value === value);
+  if (input) input.checked = true;
+}
 
 function h(tag, props = {}, ...children) {
   const el = document.createElement(tag);
@@ -14,12 +23,6 @@ function h(tag, props = {}, ...children) {
     if (k === "class") el.className = v; else el.setAttribute(k, v);
   }
   el.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
-  return el;
-}
-function svg(tag, props = {}, text) {
-  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  for (const [k, v] of Object.entries(props)) el.setAttribute(k, v);
-  if (text !== undefined) el.textContent = text;
   return el;
 }
 
@@ -31,11 +34,8 @@ const price = (x) => x.toLocaleString("en-US", { maximumSignificantDigits: 8 });
 const when = (ms) => new Date(ms).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 const clock = (ms) => new Date(ms).toDateString() === new Date().toDateString()
   ? new Date(ms).toLocaleTimeString([], { timeStyle: "short" }) : when(ms);
-const day = (ms) => new Date(ms).toLocaleDateString([], { dateStyle: "medium" });
 
 const notice = (kind, title, text) => h("div", { class: "notice " + kind }, h("strong", {}, title), " ", text || "");
-const tile = (label, value, note) => h("div", { class: "card tile" },
-  h("span", { class: "label" }, label), h("strong", {}, value), note && h("span", { class: "small" }, note));
 const pairs = (rows) => h("dl", { class: "pairs" }, rows.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
 function table(head, rows) {
   return h("div", { class: "scroll", tabindex: "0" }, h("table", {},
@@ -45,11 +45,11 @@ function table(head, rows) {
 const more = (title, ...content) => h("details", {}, h("summary", {}, title), ...content);
 
 // ---------- Results ----------
-const usdt = (x) => x === null ? "none" : `${x > 0 ? "+" : ""}${num(x)} USDT`;
 const signed = (x) => `${x > 0 ? "+" : ""}${num(x)}`;
-const sideTag = (side) => h("span", { class: "side" }, (side === "LONG" ? "▲ " : "▼ ") + side);
-const badge = (v) => h("span", { class: "badge" + (v.recommended ? " ok" : "") },
-  v.recommended ? "✓ Recommended (paper trading only)" : "✕ Not recommended");
+// LONG is green and SHORT is red. The arrow and word also say it, for anyone who can't see the colour.
+const sideTag = (side) => h("span", { class: "side " + (side === "LONG" ? "long" : "short") },
+  (side === "LONG" ? "▲ " : "▼ ") + side);
+const badge = (v) => v.recommended ? h("span", { class: "badge ok" }, "✓ Recommended") : null;
 const coinName = (symbol) => symbol.endsWith("USDT") ? [symbol.slice(0, -4), h("small", {}, "USDT")] : symbol;
 const checkList = (checks) => h("ul", { class: "checks one" }, checks.map((c) =>
   h("li", {}, h("span", { class: "mark" + (c.ok ? "" : " fail") }, c.ok ? "✓ Pass" : "✕ Fail"), c.name)));
@@ -58,16 +58,14 @@ const checkList = (checks) => h("ul", { class: "checks one" }, checks.map((c) =>
 const meter = (passed, total) => h("div", { class: "meter", "aria-hidden": "true" },
   Array.from({ length: total }, (_, i) => h("i", { class: i < passed ? "on" : "" })));
 
-function levels(x, estimated) {
+function levels(x, trail) {
   const cell = (cls, label, value, result) => h("div", { class: cls },
     h("span", {}, label), h("strong", {}, price(value)), result && h("em", {}, result));
   return h("div", {},
     h("div", { class: "levels" },
-      cell("", "Stop-loss", x.stop, signed(-x.planned_loss)),
+      cell("stop", trail ? "Stop (trails)" : "Stop", x.stop, signed(-x.planned_loss)),
       cell("mid", "Entry", x.entry),
-      cell("", "Take-profit", x.target, signed(x.target_profit))),
-    h("p", { class: "level-note" }, (estimated ? "Prices are estimates. " : "")
-      + "Estimated loss or profit in USDT (fake balance). Includes fees and slippage, but not funding or price gaps."));
+      cell("target", "Target", x.target, signed(x.target_profit))));
 }
 
 function newsBox(n) {
@@ -82,76 +80,66 @@ function newsBox(n) {
       h("span", { class: "small" }, ` ${x.source}, ${when(x.time)}`))))));
 }
 
-function verdictBox(v) {
-  const failed = v.checks.filter((c) => !c.ok).length;
-  return h("div", { class: "verdict" },
-    h("div", { class: "verdict-row" }, badge(v), h("strong", {}, v.passed === null ? "Not checked" : `${v.passed} of ${v.total} checks`)),
-    v.passed !== null && meter(v.passed, v.total),
-    !failed && h("p", { class: "small" }, v.why),
-    v.checks.length > 0 && more(failed ? `See what failed (${failed})` : "See all the checks",
-      checkList([...v.checks].sort((a, b) => a.ok - b.ok))));
+// The checks, folded away: one short line, with the full list inside.
+function checksLine(v) {
+  if (v.passed === null) return h("p", { class: "small" }, "Checks: not available");
+  return h("details", { class: "checks-line" },
+    h("summary", {}, `Checks: ${v.passed} of ${v.total} passed`),
+    checkList([...v.checks].sort((a, b) => a.ok - b.ok)));
 }
 
-function cardHead(x, label, alt) {
+// Short labels for Python's coins (the server's longer labels are still used by Telegram).
+function coinLabel(coin) {
+  if (coin.kind === "watch") return "Watch: no signal yet";
+  if (coin.kind === "similar") return "Moves closely with a higher-ranked coin";
+  return coin.rank === 1 ? "Best setup" : "Setup";
+}
+
+function cardHead(x, label, alt, verdict) {
   return h("div", { class: "coin-head" },
     h("div", { class: "coin-title" },
       h("span", { class: "rank" + (alt ? " alt" : ""), "aria-label": `Rank ${x.rank}` }, String(x.rank)),
       h("div", {}, h("h3", { class: "coin-name" }, coinName(x.symbol)), h("p", { class: "label" }, label))),
-    sideTag(x.side));
+    h("div", { class: "head-tags" }, sideTag(x.side), verdict && badge(verdict)));
 }
 
-function watchNote(coin) {
-  const where = coin.distance_pct <= 0 ? "The price was past this level during the scan, but a candle must still close there."
-    : `The price was ${pct(coin.distance_pct, 2)} away during the scan.`;
-  return notice("warn", "No signal yet.", `It needs a 4h close ${coin.side === "LONG" ? "above" : "below"} `
-    + `${price(coin.entry)} and must pass every other rule. ${where}`);
+// One plain sentence about what the coin is waiting for.
+function watchNote(coin, tf) {
+  const dir = coin.side === "LONG" ? "above" : "below";
+  return h("p", { class: "status-line" }, coin.distance_pct <= 0
+    ? `Price is past ${price(coin.entry)}. Waiting for the ${tf} candle to close ${dir} it.`
+    : `Waiting for a ${tf} close ${dir} ${price(coin.entry)} (${pct(coin.distance_pct, 1)} away).`);
 }
 
-function coinDetails(coin) {
-  const watch = coin.kind === "watch", p = coin.score_parts, problems = coin.number_problems;
-  const rows = [["Position value", num(coin.notional, 0) + " USDT"],
-    ["Ranking score", coin.score === null ? "None until there's a signal" : `${coin.score}/100`]];
-  if (p) {
-    rows.push(["- Signal strength now", `${num(p.strength, 1)} of 50`], ["- This coin's past results", `${num(p.history, 1)} of 30`],
-      ["- Low trading costs", `${num(p.cost, 1)} of 20`]);
-  }
-  if (!watch) {
-    rows.push(["Past trades", String(coin.past_trades)],
-      ["Past average", coin.past_avg_r === null ? "none" : `${coin.past_avg_r} R`],
-      ["Latest funding", pct(coin.funding_rate, 4)],
-      ["Open interest (info only)", coin.open_interest_usdt ? num(coin.open_interest_usdt / 1e6, 1) + "M USDT" : "none"],
-      ["Exit by", when(coin.exit_by)]);
-  }
-  rows.push(["Spread", `${coin.spread_bps} bps`]);
-  return more("More details", h("div", { class: "inside" }, pairs(rows),
-    problems && problems.length === 0 && h("p", { class: "small" }, "✓ Python's number check: OK"),
-    coin.news ? !warnNews(coin) && newsBox(coin.news) : h("p", { class: "small" }, "No news check for this coin.")));
+const OPINION = { AGREE: "Gemini agrees", DISAGREE: "Gemini disagrees", UNSURE: "Gemini is unsure" };
+function opinionLine(o) {
+  return h("div", { class: "opinion-line" },
+    h("strong", { class: "op " + o.opinion.toLowerCase() }, OPINION[o.opinion] || `Gemini: ${o.opinion}`),
+    h("p", { class: "small" }, o.reason));
 }
 
 const warnNews = (coin) => coin.news && ["CAUTION", "AVOID"].includes(coin.news.verdict);
 
-function coinCard(coin) {
+function coinCard(coin, tf, trail) {
   const problems = coin.number_problems, watch = coin.kind === "watch";
-  return h("article", { class: "card coin" + (coin.tradeable && coin.rank === 1 ? " best" : "") },
-    cardHead(coin, coin.label),
-    verdictBox(coin.verdict),
+  const side = coin.side === "LONG" ? " long" : " short";
+  return h("article", { class: "card coin" + side + (coin.tradeable && coin.rank === 1 ? " best" : "") },
+    cardHead(coin, coinLabel(coin), false, coin.verdict),
+    watch && watchNote(coin, tf),
+    levels(coin, trail),
     // Problems and news warnings always stay visible.
     problems && problems.length > 0 && notice("bad", "Number check found a problem:", problems.join("; ")),
-    watch && watchNote(coin),
-    levels(coin, watch),
-    pairs([["Strategy's backtest average", usdt(coin.backtest_average) + " per trade"]]),
     warnNews(coin) && newsBox(coin.news),
-    coin.opinion && h("div", { class: "says" },
-      h("strong", {}, `Gemini's opinion: ${coin.opinion.opinion}`), h("p", {}, coin.opinion.reason)),
-    coinDetails(coin));
+    coin.opinion && opinionLine(coin.opinion),
+    checksLine(coin.verdict));
 }
 
 function geminiCard(p) {
-  return h("article", { class: "card coin" },
-    cardHead(p, "Gemini's untested idea", true),
-    verdictBox(p.verdict),
-    levels(p, false),
-    h("div", { class: "says" }, h("strong", {}, "Gemini's reason"), h("p", {}, p.reason)),
+  return h("article", { class: "card coin " + (p.side === "LONG" ? "long" : "short") },
+    cardHead(p, "Gemini's idea", true, p.verdict),
+    levels(p),
+    h("div", { class: "opinion-line" }, h("strong", {}, "Gemini's reason"), h("p", { class: "small" }, p.reason)),
+    checksLine(p.verdict),
     more("More details", h("div", { class: "inside" }, pairs([
       ["Position value", num(p.notional, 0) + " USDT"],
       ["Gemini's own score (not a chance of winning)", `${p.opinion_score}/100`],
@@ -168,10 +156,7 @@ function compareCard(s) {
   if (!ideas.length) return null;
   const good = ideas.filter((x) => x.c.verdict.recommended).length;
   return h("section", { class: "card" },
-    h("h2", {}, good ? `${good} of ${ideas.length} coins recommended (paper trading only)`
-      : "No coins are recommended"),
-    h("p", { class: "small" }, "A coin must pass every check and be one of Python's current paper-trade signals. "
-      + "The number of checks passed isn't a chance of winning."),
+    h("h2", {}, good ? `${good} of ${ideas.length} coins recommended` : `${ideas.length} coins checked`),
     h("ul", { class: "compare" }, ideas.map(({ source, c }) => h("li", {},
       h("div", { class: "who" },
         h("span", { class: "rank" + (source === "Gemini" ? " alt" : ""), "aria-label": `${source} rank ${c.rank}` }, String(c.rank)),
@@ -192,13 +177,12 @@ function sectionHead(title, text, tag) {
 }
 
 function renderPython(r) {
-  const info = `Chosen using fixed rules. Scanned at ${clock(r.scanned_at)}`
+  const info = `Chosen using fixed rules on ${r.timeframe} candles. Scanned at ${clock(r.scanned_at)}`
     + (r.coins_checked ? `, ${r.coins_checked} coins checked` : "") + (r.params ? `, ${r.params.kind} strategy.` : ".");
-  const out = [sectionHead("Python's 3 coins", info,
-    r.coins.length && !r.usable ? "Research only: don't trade these" : null)];
+  const out = [sectionHead("Python's 3 coins", info)];
   if (r.coins.some((c) => c.kind === "setup") && !r.reviewed) out.push(notice("", "Not reviewed.", "This scan has no news check yet."));
   if (r.review_error && r.coins.some((c) => c.kind === "setup")) out.push(notice("", "Gemini news check:", r.review_error));
-  out.push(r.coins.length ? h("div", { class: "coins" }, r.coins.map(coinCard))
+  out.push(r.coins.length ? h("div", { class: "coins" }, r.coins.map((c) => coinCard(c, r.timeframe, r.params && r.params.trail)))
     : h("div", { class: "card" }, h("h3", {}, "No coins found"),
       h("p", { class: "label" }, "No coins passed the checks needed to be shown.")));
   return out;
@@ -216,9 +200,10 @@ function renderGemini(g) {
   }
   return [
     head(`Chosen without seeing Python's coins. Finished at ${clock(g.scanned_at)}, ${g.coins_checked.length} coins `
-      + `checked in detail, ${g.model}. Python checks the numbers, but can't tell if Gemini's reasons are right.`,
-    "Untested: don't trade these"),
+      + `checked in detail, ${g.model}. Python checks the numbers, but can't tell if Gemini's reasons are right.`),
     g.expired && notice("bad", "Old ideas.", "These are more than 30 minutes old, so the prices may have changed."),
+    h("p", { class: "small" }, "Gemini looks at 1h, 4h and 1d candles whichever timeframe you pick. "
+      + "Python checks its ideas on the scan's timeframe."),
     h("div", { class: "coins" }, g.picks.map(geminiCard)),
   ];
 }
@@ -256,182 +241,18 @@ function renderAll(s) {
       h("summary", {}, `Coins removed or with data errors (${skipped.length})`), table(["Coin", "Reason"], skipped))];
 }
 
-// ---------- Charts ----------
-function showTip(value, label, x, y) {
-  const tip = $("tip");
-  tip.replaceChildren(h("strong", {}, value), label);
-  tip.hidden = false;
-  const box = tip.getBoundingClientRect();
-  tip.style.left = Math.max(8, Math.min(x + 12, innerWidth - box.width - 8)) + "px";
-  tip.style.top = Math.max(8, y - box.height - 12) + "px";
-}
-const hideTip = () => { $("tip").hidden = true; };
-
-function ticks(min, max) {
-  const raw = (max - min) / 4 || 1;
-  const p = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 2.5, 5, 10].map((m) => m * p).find((x) => x >= raw);
-  const out = [];
-  for (let i = Math.floor(min / step); i <= Math.ceil(max / step); i++) out.push(i * step);
-  return out;
-}
-
-function frame(host, values, label, format) {
-  const W = Math.max(host.clientWidth, 260), H = 260, m = { l: 52, r: 58, t: 14, b: 30 };
-  const t = ticks(Math.min(0, ...values), Math.max(0, ...values));
-  const lo = t[0], hi = t[t.length - 1];
-  const y = (v) => m.t + ((hi - v) / (hi - lo)) * (H - m.t - m.b);
-  const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "group", "aria-label": label });
-  for (const v of t) {
-    root.append(svg("line", { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), class: Math.abs(v) < 1e-12 ? "zero" : "grid" }),
-      svg("text", { x: m.l - 8, y: y(v) + 4, "text-anchor": "end" }, format(Math.abs(v) < 1e-12 ? 0 : v)));
-  }
-  host.replaceChildren(root);
-  return { W, H, m, y, root };
-}
-
-function lineChart(host, points) {
-  const { W, H, m, y, root } = frame(host, points.map((p) => p[1]),
-    "Fake balance after each trade. Use the left and right arrow keys to see each value.", (v) => pct(v, 1));
-  const t0 = points[0][0], t1 = points[points.length - 1][0];
-  const x = (t) => m.l + ((t - t0) / (t1 - t0 || 1)) * (W - m.l - m.r);
-  for (let yr = new Date(t0).getUTCFullYear(); yr <= new Date(t1).getUTCFullYear(); yr++) {
-    const t = Date.UTC(yr, 0, 1);
-    if (t >= t0 - 864e5 && t <= t1) root.append(svg("text", { x: Math.max(x(t), m.l), y: H - 8 }, String(yr)));
-  }
-  root.append(svg("path", { class: "line", d: points.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("") }));
-  const last = points[points.length - 1];
-  root.append(svg("circle", { class: "dot", r: 5, cx: x(last[0]), cy: y(last[1]) }),
-    svg("text", { class: "end", x: x(last[0]) + 9, y: y(last[1]) + 4 }, pct(last[1], 1, true)));
-
-  const cross = svg("line", { class: "cross", y1: m.t, y2: H - m.b });
-  const dot = svg("circle", { class: "dot", r: 5 });
-  const hover = svg("g", { visibility: "hidden" });
-  hover.append(cross, dot);
-  const hit = svg("rect", { class: "band", x: m.l, y: m.t, width: W - m.l - m.r, height: H - m.t - m.b });
-  root.append(hover, hit);
-  root.setAttribute("tabindex", "0");
-  let at = points.length - 1;
-  function show(i) {
-    at = Math.max(0, Math.min(points.length - 1, i));
-    const [t, v] = points[at], px = x(t), py = y(v);
-    cross.setAttribute("x1", px); cross.setAttribute("x2", px);
-    dot.setAttribute("cx", px); dot.setAttribute("cy", py);
-    hover.setAttribute("visibility", "visible");
-    const box = root.getBoundingClientRect(), scale = box.width / W;
-    showTip(pct(v, 2, true), `${at ? `After trade ${at}` : "Start"}, ${day(t)}`, box.left + px * scale, box.top + py * scale);
-  }
-  const clear = () => { hover.setAttribute("visibility", "hidden"); hideTip(); };
-  hit.addEventListener("pointermove", (e) => {
-    const box = root.getBoundingClientRect(), px = (e.clientX - box.left) * (W / box.width);
-    let best = 0;
-    points.forEach((p, i) => { if (Math.abs(x(p[0]) - px) < Math.abs(x(points[best][0]) - px)) best = i; });
-    show(best);
-  });
-  hit.addEventListener("pointerleave", clear);
-  root.addEventListener("focus", () => show(at));
-  root.addEventListener("blur", clear);
-  root.addEventListener("keydown", (e) => {
-    const move = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: points.length - 1 }[e.key];
-    if (move !== undefined) { e.preventDefault(); show(move); }
-    if (e.key === "Escape") clear();
-  });
-}
-
-const quarter = (start) => `Q${Math.floor((+start.slice(5, 7) - 1) / 3) + 1} ${start.slice(2, 4)}`;
-
-function barChart(host, folds) {
-  const { W, H, m, y, root } = frame(host, folds.map((f) => f.sum_r), "Result of each test period in R", (v) => `${+v.toFixed(2)}R`);
-  const band = (W - m.l - m.r) / folds.length, w = Math.min(24, band - 2);
-  const every = Math.ceil(46 / band);
-  folds.forEach((f, i) => {
-    const left = m.l + i * band, x = left + (band - w) / 2, y0 = y(0), y1 = y(f.sum_r);
-    const up = f.sum_r >= 0, r = Math.min(4, Math.abs(y1 - y0), w / 2), d = up ? r : -r;
-    const text = `${f.sum_r > 0 ? "+" : ""}${f.sum_r.toFixed(1)}R`;
-    const label = `${quarter(f.start)}, ${f.strategy}, ${f.trades} trades`;
-    const g = svg("g", { class: "col" });
-    if (f.trades) {
-      g.append(svg("path", { class: up ? "up" : "down",
-        d: `M${x},${y0}V${y1 + d}Q${x},${y1} ${x + r},${y1}H${x + w - r}Q${x + w},${y1} ${x + w},${y1 + d}V${y0}Z` }));
-    }
-    const hit = svg("rect", { class: "band", x: left, y: m.t, width: band, height: H - m.t - m.b,
-      tabindex: "0", role: "img", "aria-label": `${label}: ${text}` });
-    const show = () => {
-      const box = root.getBoundingClientRect(), scale = box.width / W;
-      showTip(text, label, box.left + (left + band / 2) * scale, box.top + Math.min(y0, y1) * scale);
-    };
-    for (const e of ["pointermove", "focus"]) hit.addEventListener(e, show);
-    for (const e of ["pointerleave", "blur"]) hit.addEventListener(e, hideTip);
-    g.append(hit);
-    root.append(g);
-    if (i % every === 0) root.append(svg("text", { x: left + band / 2, y: H - 8, "text-anchor": "middle" }, quarter(f.start)));
-  });
-}
-
-function drawCharts() {
-  const b = state && state.backtest;
-  if (!b || $("backtest").hidden) return;
-  hideTip();
-  if ($("equity-chart")) lineChart($("equity-chart"), b.equity);
-  if ($("period-chart")) barChart($("period-chart"), b.folds);
-}
-
-// ---------- Backtest ----------
-function renderBacktest(s) {
-  const b = s.backtest;
-  if (!b) return [notice("", "No backtest results yet.", "Run 1_update_and_backtest.bat first.")];
-  const m = b.walk_forward, checks = Object.entries(b.checks), btc = b.btc_buy_and_hold;
-  const passed = checks.filter((c) => c[1]).length;
-  const rows = [["All trades", m], ["Same trades, double costs", b.stress], ["Final test (holdout)", b.holdout],
-    ["Long trades", b.by_side && b.by_side.long], ["Short trades", b.by_side && b.by_side.short],
-    ...Object.entries(b.by_strategy || {}).map(([k, v]) => [`Strategy: ${k}`, v])].filter((r) => r[1]);
-  return [
-    h("div", { class: "tiles" },
-      tile("Past win rate", pct(m.win_rate), "Not the chance the next trade wins"),
-      tile("Return after costs", pct(m.return, 2, true)),
-      tile("Profit factor", num(m.profit_factor), "Below 1 means a loss"),
-      tile("Biggest drop", pct(m.max_drawdown), "Measured when trades close"),
-      tile("Trades", String(m.trades))),
-    h("div", { class: "card" },
-      h("h2", {}, `${s.approved ? "Strategy approved" : "Strategy not approved"}: ${passed} of ${checks.length} checks passed`),
-      h("p", { class: "small" }, s.approved ? "Approved for paper trading only."
-        : `${s.reason}. Every check must pass.`),
-      h("div", { class: "wide-meter" }, meter(passed, checks.length)),
-      h("ul", { class: "checks" }, checks.map(([name, ok]) =>
-        h("li", {}, h("span", { class: "mark" + (ok ? "" : " fail") }, ok ? "✓ Pass" : "✕ Fail"), name)))),
-    b.equity.length > 1 && h("div", { class: "card" }, h("h2", {}, "Change in the fake balance"),
-      h("p", { class: "small" }, "After costs, updated when each trade closes. Drops during a trade aren't shown."),
-      h("div", { class: "chart", id: "equity-chart" }),
-      more("Show as a table", table(["Date", "Change"], b.equity.map(([t, v]) => [day(t), pct(v, 2, true)])))),
-    b.folds.length > 0 && h("div", { class: "card" }, h("h2", {}, "Result of each test period"),
-      h("p", { class: "small" }, "1R is the planned loss on one trade. The last period is shorter."),
-      h("div", { class: "legend" }, h("span", {}, h("i", { class: "up" }), "Profit (above zero)"),
-        h("span", {}, h("i", { class: "down" }), "Loss (below zero)")),
-      h("div", { class: "chart", id: "period-chart" }),
-      more("Show as a table", table(["Starts", "Strategy", "Trades", "Total R"],
-        b.folds.map((f) => [f.start, f.strategy, f.trades, f.sum_r.toFixed(2)])))),
-    h("div", { class: "card" }, h("h2", {}, "All results"),
-      table(["Group", "Trades", "Win rate", "Average R", "Profit factor", "Return", "Biggest drop"],
-        rows.map(([k, r]) => [k, r.trades, pct(r.win_rate), num(r.avg_r, 3), num(r.profit_factor),
-          pct(r.return, 2, true), pct(r.max_drawdown)])),
-      h("p", { class: "small" }, "Don't choose only the best-looking rows: they may just have been lucky. "
-        + `Holding BTC over the same time, without leverage: return ${pct(btc.return, 0, true)}, biggest drop `
-        + `${pct(btc.max_drawdown, 0)}. The strategy risks much less per trade, so the returns aren't a like-for-like comparison.`)),
-  ];
-}
-
 // ---------- Previous signals ----------
 function historyCard(x) {
   const about = x.approximate ? "about " : "";
   return h("article", { class: "card coin" },
     h("div", { class: "coin-head" },
       h("div", {}, h("h3", { class: "coin-name" }, coinName(x.symbol)),
-        h("p", { class: "label" }, x.approved ? "Past signal (paper trading only)" : "Past signal (research only)")),
+        h("p", { class: "label" }, "Past signal")),
       sideTag(x.side)),
     pairs([["First seen", about + when(x.first_seen)], ["Last seen", about + when(x.last_seen)],
-      ["4h candle closed", when(x.bar_close)], ["In latest scan?", x.in_latest ? "Yes" : "No"],
+      [`${x.timeframe} candle closed`, when(x.bar_close)], ["In latest scan?", x.in_latest ? "Yes" : "No"],
       ["Ranking score", x.score === null ? "none" : `${x.score}/100`]]),
-    levels(x, false));
+    levels(x));
 }
 
 function renderHistory(s) {
@@ -439,12 +260,6 @@ function renderHistory(s) {
     return [notice("", "No previous signals yet.", "When a scan finds a signal, it will be saved here.")];
   }
   return [
-    sectionHead("Previous signals", `${s.history.length} shown, newest first (up to 100). Each coin is listed once per `
-      + "direction and 4h candle. \"Last seen\" is the last scan where it passed. Watch-only coins aren't included."
-      + (s.history.some((x) => x.approximate) ? " Times marked \"about\" were restored from older records." : "")),
-    notice("warn", "These are past records, not trades to take now.",
-      "Prices, estimated results and scores are from when each signal was first seen. This page doesn't show "
-      + "whether the stop or target was hit."),
     h("div", { class: "coins" }, s.history.map(historyCard)),
   ];
 }
@@ -478,61 +293,50 @@ function renderProgress(s) {
 }
 
 function renderFacts(s) {
-  const b = s.backtest, r = s.scan;
+  const r = s.scan;
   $("facts").hidden = s.running;
   if (s.running) return;
-  const ideas = allIdeas(s), good = ideas.filter((x) => x.c.verdict.recommended).length;
-  const minutes = Math.max(0, Math.ceil((s.next_close - Date.now()) / 60000));
+  const tf = chosenTf(), t = s.timing[tf];
+  const minutes = Math.max(0, Math.ceil((t.next_close - Date.now()) / 60000));
   const left = minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`;
-  const checks = b ? Object.values(b.checks) : [];
   const facts = [
-    ["Recommended", ideas.length ? `${good} of ${ideas.length} coins` : "No coins yet", "Paper trading only"],
-    ["Strategy", s.approved ? "✓ Approved" : "✕ Not approved",
-      checks.length ? `${checks.filter(Boolean).length} of ${checks.length} backtest checks passed` : "No backtest results"],
-    ["Last scan", r ? clock(r.scanned_at) : "None", r && r.coins_checked ? `${r.coins_checked} coins checked` : ""],
-    ["Next 4h candle closes", clock(s.next_close), `in ${left}`],
+    ["Last scan", r ? clock(r.scanned_at) : "None",
+      r ? [r.timeframe + " candles", r.coins_checked ? `${r.coins_checked} coins checked` : ""].filter(Boolean).join(", ") : ""],
+    [`Next ${tf} candle closes`, clock(t.next_close), `in ${left}`],
   ];
   $("facts").replaceChildren(...facts.map(([k, v, note]) =>
     h("div", {}, h("dt", {}, k), h("dd", {}, v, note && h("small", {}, note)))));
 }
 
-function headline(s) {
-  if (s.running) return ["Scanning", "Python and Gemini choose their coins separately. Then all of them are checked.", "busy"];
-  if (s.failure) return ["Scan failed", "There's no new result. Don't use any older signal.", "bad"];
-  if (!s.scan) return ["No results yet", "Press the button to check the market.", "neutral"];
-  const { status, message } = s.scan;
-  if (status === "DATA ERROR") return [status, message, "bad"];
-  if (s.scan.usable) return [status, message, "good"];
-  if (!s.approved) {
-    const failed = /^(Walk-forward|Holdout) test failed/.test(s.reason);
-    return [status, (failed ? "The strategy failed its backtest." : `The strategy isn't approved: ${s.reason}.`)
-      + (s.scan.coins.length ? " The coins below are for research only, so don't trade them." : ""), "neutral"];
-  }
-  return [status, message, "neutral"];
+// Colour of the top box. Any problem is also explained in the results below.
+function tone(s) {
+  if (s.running) return "busy";
+  if (s.failure || (s.scan && s.scan.status === "DATA ERROR")) return "bad";
+  return s.scan && s.scan.usable ? "good" : "neutral";
 }
 
 function render() {
   const s = state;
   $("scan").disabled = s.running || s.busy;
-  setText("scan", s.running ? "Scanning..." : "Find the best coins now");
-  const [status, message, tone] = headline(s);
-  $("hero").dataset.tone = tone;
-  setText("status", status);
-  setText("message", message);
+  // While a scan runs, show and lock the timeframe it's using.
+  if (s.running && s.scan_timeframe) pickTf(s.scan_timeframe);
+  tfInputs().forEach((x) => { x.disabled = s.running; });
+  const tf = chosenTf(), t = s.timing[tf];
+  setText("scan", s.running ? `Scanning ${s.scan_timeframe || tf} candles...` : `Find the best coins now (${tf})`);
+  $("hero").dataset.tone = tone(s);
   setText("timing", s.running ? "This usually takes 1-3 minutes, but can take longer if Gemini is slow."
     : s.busy ? "Another scan or data update is running. The button will turn on when it finishes."
-      : s.too_old ? `Signals from the last 4h candle are too old. Scan just after ${clock(s.next_close)}.`
-        : "The last 4h candle closed recently, so now is a good time to scan.");
+      : (t.too_old ? `Signals from the last ${tf} candle are too old. Scan just after ${clock(t.next_close)}.`
+          : `The last ${tf} candle closed recently, so now is a good time to scan.`));
   renderProgress(s);
   renderFacts(s);
   update("results", [s.running, s.failure, s.scan, s.gemini], () => renderAll(s));
   update("history", s.history, () => renderHistory(s));
-  update("backtest", [s.backtest, s.approved, s.reason], () => renderBacktest(s), drawCharts);
   $("offline").hidden = true; // only once everything has loaded without an error
 }
 
 // Hide the results if the connection fails or the page has an error.
-function hideResults(status, title, text) {
+function hideResults(title, text) {
   setText("offline-title", title);
   setText("offline-text", text);
   $("offline").hidden = false;
@@ -540,8 +344,6 @@ function hideResults(status, title, text) {
   $("progress").hidden = true;
   $("facts").hidden = true;
   $("hero").dataset.tone = "bad";
-  setText("status", status);
-  setText("message", "Don't use any signal you saw earlier.");
   setText("timing", "");
   $("results").replaceChildren();
   delete shown.results;
@@ -556,7 +358,7 @@ async function refresh() {
     data = await r.json();
   } catch (e) {
     console.error(e);
-    hideResults("Not connected", "The dashboard couldn't load the results.",
+    hideResults("The dashboard couldn't load the results.",
       "Results are hidden because they may be out of date. Check that the 4_dashboard.bat window is open.");
   }
   if (data) {
@@ -566,7 +368,7 @@ async function refresh() {
     } catch (e) {
       console.error(e);
       shown = {};
-      hideResults("Page error", "The results loaded, but this page couldn't show them.",
+      hideResults("The results loaded, but this page couldn't show them.",
         "Results are hidden. Refresh the page. If this keeps happening, the page needs fixing.");
     }
   }
@@ -578,7 +380,8 @@ $("scan").addEventListener("click", async () => {
   $("scan").disabled = true;
   $("scan-error").textContent = "";
   try {
-    const r = await fetch("/api/scan", { method: "POST", headers: { "X-Scanner": "dashboard" } });
+    const r = await fetch("/api/scan?timeframe=" + encodeURIComponent(chosenTf()),
+      { method: "POST", headers: { "X-Scanner": "dashboard" } });
     if (!r.ok) $("scan-error").textContent = (await r.json()).detail || "The scan couldn't start.";
   } catch (e) {
     $("scan-error").textContent = "The scan couldn't start. Check that the dashboard window is open.";
@@ -596,7 +399,6 @@ function openTab(name, focus) {
   }
   if (focus) $("tab-" + name).focus();
   history.replaceState(null, "", location.search + "#" + name);
-  drawCharts();
 }
 TABS.forEach((t, i) => {
   $("tab-" + t).addEventListener("click", () => openTab(t));
@@ -606,21 +408,12 @@ TABS.forEach((t, i) => {
   });
 });
 
-// For screenshots and links: add ?theme=dark to open the dark version without saving it.
-const linkTheme = new URLSearchParams(location.search).get("theme");
-function setTheme(theme) {
-  if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
-}
-try { setTheme(linkTheme || localStorage.getItem("scanner-theme")); } catch (e) { setTheme(linkTheme); }
-$("theme").addEventListener("click", () => {
-  const next = getComputedStyle(document.documentElement).colorScheme === "dark" ? "light" : "dark";
-  setTheme(next);
-  try { localStorage.setItem("scanner-theme", next); } catch (e) { /* storage is optional */ }
-});
+try { pickTf(localStorage.getItem(TF_KEY)); } catch (e) { /* storage is optional */ }
+tfInputs().forEach((x) => x.addEventListener("change", () => {
+  try { localStorage.setItem(TF_KEY, chosenTf()); } catch (e) { /* storage is optional */ }
+  if (state) render();
+}));
 
-let resizing = null;
-addEventListener("resize", () => { clearTimeout(resizing); resizing = setTimeout(drawCharts, 150); });
-addEventListener("scroll", hideTip, { passive: true });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 openTab(location.hash.slice(1));
 refresh();
