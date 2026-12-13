@@ -5,7 +5,7 @@ import time
 import pandas as pd
 
 from . import config as C
-from . import crosscheck, gemini_scan, paper, review, scan
+from . import crosscheck, paper, review, scan
 from . import simulate as M
 from . import strategy as S
 from .backtest import VERDICT
@@ -120,7 +120,7 @@ def scan_view(now_ms=None):
                       "opinion": cross["opinions"].get(x["symbol"]) if cross else None,
                       "number_problems": rev["number_problems"].get(x["symbol"]) if rev else None})
     return {"status": status, "message": message, "usable": usable, "scanned_at": s["scanned_at"],
-            "timeframe": timeframe, "approved": approved,
+            "timeframe": timeframe, "approved": approved, "fresh": bool(s.get("fresh")),
             "coins_checked": s.get("coins_checked"), "params": s.get("params"), "coins": coins,
             "opinion_error": cross.get("opinion_error") if cross else None,
             "reviewed": rev is not None, "review_error": rev.get("gemini_error") if rev else None,
@@ -165,28 +165,6 @@ def paper_view():
     return out
 
 
-def gemini_view(now_ms=None):
-    """Gemini's own ideas for the latest Python scan. They're never tradeable."""
-    g, latest = read(gemini_scan.result_file()), read(scan.LATEST)
-    if not g or not latest or g.get("for_scan") != latest.get("scanned_at"):
-        return None  # these ideas are for an older scan
-    now_ms = time.time() * 1000 if now_ms is None else now_ms
-    age_min = (now_ms - g["scanned_at"]) / 60_000
-    expired = not 0 <= age_min <= C.LIVE_MAX_SIGNAL_AGE_MIN
-    cross = cross_data(latest["scanned_at"])
-    approved = scan.load_verdict(latest.get("timeframe", C.DEFAULT_TIMEFRAME))[0]
-    # Gemini's idea needs Python to have a current signal for the same coin and direction.
-    python = (scan_view(now_ms) or {"coins": []}) if g["picks"] else {"coins": []}
-    signals = {(c["symbol"], c["side"]) for c in python["coins"] if c["tradeable"]}
-    return {"scanned_at": g["scanned_at"], "model": g["model"], "error": g["error"],
-            "coins_checked": g["coins_checked"], "data_calls": g["data_calls"],
-            "expired": expired,
-            "picks": [{**p, "rank": n, "target_profit": money(p, None)["target_profit"],
-                       "verdict": idea_verdict(cross, "gemini", p, not expired and (p["symbol"], p["side"]) in signals,
-                                               approved, now_ms)}
-                      for n, p in enumerate(g["picks"], 1)]}
-
-
 def history_view(limit=100):
     """Past signals, newest first: one row for each coin, direction, timeframe and candle.
 
@@ -221,7 +199,7 @@ def history_view(limit=100):
     return sorted(out, key=lambda x: (-x["first_seen"], x["symbol"]))[:limit]
 
 
-def full_state(job, busy):
+def full_state(job, busy, auto=None):
     approved, _, reason = scan.load_verdict()
     running, failure = job.running(), job.failure()
     fraction, message = job.progress() if running else (0.0, "")
@@ -231,6 +209,7 @@ def full_state(job, busy):
             "timeframes": list(C.TIMEFRAMES), "default_timeframe": C.DEFAULT_TIMEFRAME,
             "timing": {tf: timing(timeframe=tf) for tf in C.TIMEFRAMES},
             "scan_timeframe": getattr(job, "timeframe", None) if running else None,
+            "auto": None if auto is None else {"next_scan": auto.next_scan, "timeframe": auto.timeframe,
+                                               "alerts": auto.notify is not None},
             "scan": None if running or failure else scan_view(),
-            "gemini": None if running or failure else gemini_view(),
             "backtest": backtest_view(), "history": history_view()}

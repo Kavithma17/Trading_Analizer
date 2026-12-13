@@ -80,7 +80,7 @@ progress { width: 100%; height: 8px; margin: 14px 0 6px; accent-color: var(--gai
 .steps li.now span { border-color: var(--gain); }
 .steps li.done span { background: var(--accent); border-color: var(--accent); color: #fff; }
 
-.facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--border);
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1px; background: var(--border);
          border-top: 1px solid var(--border); }
 .facts > div { background: var(--surface); padding: 16px 28px; }
 .facts dt { font-size: .875rem; color: var(--ink-2); }

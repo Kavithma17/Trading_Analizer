@@ -134,21 +134,8 @@ function coinCard(coin, tf) {
     checksLine(coin.verdict));
 }
 
-function geminiCard(p) {
-  return h("article", { class: "card coin " + (p.side === "LONG" ? "long" : "short") },
-    cardHead(p, "Gemini's idea", true, p.verdict),
-    levels(p),
-    h("div", { class: "opinion-line" }, h("strong", {}, "Gemini's reason"), h("p", { class: "small" }, p.reason)),
-    checksLine(p.verdict),
-    more("More details", h("div", { class: "inside" }, pairs([
-      ["Position value", num(p.notional, 0) + " USDT"],
-      ["Gemini's own score (not a chance of winning)", `${p.opinion_score}/100`],
-      ["Candles checked", p.intervals.join(", ")]]))));
-}
-
 function allIdeas(s) {
-  return [...(s.scan ? s.scan.coins : []).map((c) => ({ source: "Python", c })),
-    ...(s.gemini ? s.gemini.picks : []).map((c) => ({ source: "Gemini", c }))];
+  return (s.scan ? s.scan.coins : []).map((c) => ({ source: "Python", c }));
 }
 
 function compareCard(s) {
@@ -157,16 +144,16 @@ function compareCard(s) {
   const good = ideas.filter((x) => x.c.verdict.recommended).length;
   return h("section", { class: "card" },
     h("h2", {}, good ? `${good} of ${ideas.length} coins recommended` : `${ideas.length} coins checked`),
-    h("ul", { class: "compare" }, ideas.map(({ source, c }) => h("li", {},
+    h("ul", { class: "compare" }, ideas.map(({ c }) => h("li", {},
       h("div", { class: "who" },
-        h("span", { class: "rank" + (source === "Gemini" ? " alt" : ""), "aria-label": `${source} rank ${c.rank}` }, String(c.rank)),
-        h("div", {}, h("strong", {}, c.symbol), h("span", { class: "small" }, `Chosen by ${source}`))),
+        h("span", { class: "rank", "aria-label": `Rank ${c.rank}` }, String(c.rank)),
+        h("div", {}, h("strong", {}, c.symbol), h("span", { class: "small" }, coinLabel(c)))),
       h("div", { class: "direction" }, sideTag(c.side)),
       h("div", { class: "checks-cell" },
         h("span", { class: "label" }, c.verdict.passed === null ? "Not checked" : `${c.verdict.passed} of ${c.verdict.total} checks`),
         c.verdict.passed !== null && meter(c.verdict.passed, c.verdict.total)),
-      h("div", { class: "opinion" }, h("span", { class: "small" }, source === "Gemini" ? "Gemini's own idea" : "Gemini's opinion"),
-        source === "Python" && h("strong", {}, c.opinion ? c.opinion.opinion : "Not available")),
+      h("div", { class: "opinion" }, h("span", { class: "small" }, "Gemini's opinion"),
+        h("strong", {}, c.opinion ? c.opinion.opinion : "Not available")),
       h("div", { class: "result" }, badge(c.verdict))))),
     s.scan.opinion_error && notice("", "Gemini's opinion isn't available:", s.scan.opinion_error));
 }
@@ -188,26 +175,6 @@ function renderPython(r) {
   return out;
 }
 
-function renderGemini(g) {
-  const head = (text, tag) => sectionHead("Gemini's 3 ideas", text, tag);
-  if (!g) {
-    return [head("Gemini makes its own choices without seeing Python's."),
-      notice("", "No ideas for this scan.", "Press the button above to run both scanners.")];
-  }
-  if (g.error) {
-    return [head(`Finished at ${clock(g.scanned_at)}.`),
-      notice("bad", "Gemini has no ideas for this scan.", `${g.error} Python's results aren't affected.`)];
-  }
-  return [
-    head(`Chosen without seeing Python's coins. Finished at ${clock(g.scanned_at)}, ${g.coins_checked.length} coins `
-      + `checked in detail, ${g.model}. Python checks the numbers, but can't tell if Gemini's reasons are right.`),
-    g.expired && notice("bad", "Old ideas.", "These are more than 30 minutes old, so the prices may have changed."),
-    h("p", { class: "small" }, "Gemini looks at 1h, 4h and 1d candles whichever timeframe you pick. "
-      + "Python checks its ideas on the scan's timeframe."),
-    h("div", { class: "coins" }, g.picks.map(geminiCard)),
-  ];
-}
-
 function helpCard() {
   const item = (title, text) => h("p", {}, h("strong", {}, title + ": "), text);
   return h("details", { class: "card explain" }, h("summary", {}, "How to read these results"),
@@ -218,8 +185,7 @@ function helpCard() {
       item("Python's rank", "coins with a signal come first, in score order. Next are similar coins that were left out, "
         + "then coins closest to a signal."),
       item("Ranking score", "up to 50 points for signal strength, 30 for the coin's past results and 20 for low "
-        + "trading costs. It only compares coins: 60/100 isn't a 60% chance of winning. You can't compare it with "
-        + "Gemini's own score."),
+        + "trading costs. It only compares coins: 60/100 isn't a 60% chance of winning."),
       item("Stop and target", "the estimated loss or profit if either price is hit. Trades can also close at the 7-day limit."),
       item("Backtest average", "the average result of all the simulated trades, adjusted to this trade's planned loss. "
         + "It's the same strategy average for every coin, not a forecast. Below zero means a loss.")));
@@ -233,10 +199,9 @@ function renderAll(s) {
   }
   const r = s.scan;
   if (!r) return [notice("", "No results yet.", "Press the button above to start a scan.")];
-  // Gemini's scan doesn't run after a data error, so don't show an empty Gemini section.
   if (r.status === "DATA ERROR") return [notice("bad", "Don't use any earlier signal.", r.message)];
   const skipped = [...Object.entries(r.removed), ...Object.entries(r.errors).map(([k, v]) => [k, "Data error: " + v])];
-  return [compareCard(s), ...renderPython(r), ...renderGemini(s.gemini), helpCard(),
+  return [compareCard(s), ...renderPython(r), helpCard(),
     skipped.length > 0 && h("details", { class: "card explain" },
       h("summary", {}, `Coins removed or with data errors (${skipped.length})`), table(["Coin", "Reason"], skipped))];
 }
@@ -277,13 +242,13 @@ function setText(id, text) {
   if ($(id).textContent !== text) $(id).textContent = text; // unchanged: don't make screen readers repeat it
 }
 
-const STEPS = ["Python scan and news", "Gemini's ideas", "Cross-check"];
+const STEPS = ["Python scan and news", "Checks and Gemini's opinion"];
 
 function renderProgress(s) {
   $("progress").hidden = !s.running;
   if (!s.running) return;
   const text = s.progress.message;
-  const now = text.startsWith("Cross-checking") ? 2 : text.startsWith("Gemini") ? 1 : 0;
+  const now = text.startsWith("Cross-checking") ? 1 : 0;
   $("steps").replaceChildren(...STEPS.map((name, i) => h("li", { class: i < now ? "done" : i === now ? "now" : "",
     ...(i === now ? { "aria-current": "step" } : {}) }, h("span", {}, i < now ? "✓" : String(i + 1)), name)));
   // Only the coin scan has a real percentage. For the other steps, just show that it's working.
@@ -304,6 +269,12 @@ function renderFacts(s) {
       r ? [r.timeframe + " candles", r.coins_checked ? `${r.coins_checked} coins checked` : ""].filter(Boolean).join(", ") : ""],
     [`Next ${tf} candle closes`, clock(t.next_close), `in ${left}`],
   ];
+  if (s.auto) {
+    const alertNote = s.auto.alerts ? "Phone alerts on" : "Phone alerts off";
+    facts.push(s.auto.timeframe && s.auto.next_scan
+      ? [`Next automatic ${s.auto.timeframe} scan`, clock(s.auto.next_scan), alertNote]
+      : ["Automatic scans", "Off until you scan", alertNote]);
+  }
   $("facts").replaceChildren(...facts.map(([k, v, note]) =>
     h("div", {}, h("dt", {}, k), h("dd", {}, v, note && h("small", {}, note)))));
 }
@@ -330,7 +301,7 @@ function render() {
           : `The last ${tf} candle closed recently, so now is a good time to scan.`));
   renderProgress(s);
   renderFacts(s);
-  update("results", [s.running, s.failure, s.scan, s.gemini], () => renderAll(s));
+  update("results", [s.running, s.failure, s.scan], () => renderAll(s));
   update("history", s.history, () => renderHistory(s));
   $("offline").hidden = true; // only once everything has loaded without an error
 }
