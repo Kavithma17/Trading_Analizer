@@ -1,7 +1,8 @@
 """Live scan using the same rules as the backtest. It NEVER places orders.
 
-python -m analyzer.scan
+python -m analyzer.scan [--timeframe 15m|1h|4h|1d]
 """
+import argparse
 import json
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
@@ -30,8 +31,23 @@ def save_progress(done, total, message):
         pass
 
 
-def load_verdict():
-    """Return (approved, settings, reason). Any doubt means not approved."""
+def age_limit_min(timeframe=C.DEFAULT_TIMEFRAME):
+    """How old a signal can be. Never older than one candle, because a newer one has closed."""
+    return min(C.LIVE_MAX_SIGNAL_AGE_MIN, C.TIMEFRAMES[timeframe] // 60_000)
+
+
+def load_verdict(timeframe=C.DEFAULT_TIMEFRAME):
+    """Return (approved, settings, reason). Any doubt means not approved.
+
+    The backtest only tests the default timeframe, so no other timeframe is ever approved.
+    """
+    approved, params, reason = _load_verdict()
+    if timeframe != C.DEFAULT_TIMEFRAME:
+        return False, params, f"The backtest only tested {C.DEFAULT_TIMEFRAME} candles, not {timeframe}"
+    return approved, params, reason
+
+
+def _load_verdict():
     if not VERDICT.exists():
         return False, C.PARAM_GRID[0], "The backtest hasn't been run"
     v = json.loads(VERDICT.read_text(encoding="utf-8"))
@@ -88,7 +104,7 @@ def score_parts(strength, hist_r, cost_r):
 def watch_level(f, params):
     """For a coin with no signal: (side, breakout price, distance in ATR), or None.
 
-    For information only. A real signal still needs a 4h close past this price and every other rule.
+    For information only. A real signal still needs a candle close past this price and every other rule.
     """
     if params["kind"] != "breakout":
         return None
@@ -140,7 +156,7 @@ def fill_list(client, top, setups, watch, symbols, params, equity):
     return extras
 
 
-def make_setup(client, sym, info, f, fund, params, row, bar_close, equity):
+def make_setup(client, sym, info, f, fund, params, row, bar_close, equity, bar_ms=C.BAR_MS):
     """Return (setup, None), or (None, why this coin was removed)."""
     book = client.get("/fapi/v1/ticker/bookTicker", symbol=sym)
     bid, ask = float(book["bidPrice"]), float(book["askPrice"])
@@ -158,7 +174,7 @@ def make_setup(client, sym, info, f, fund, params, row, bar_close, equity):
     if levels is None:
         return None, why
 
-    past = past_results(M.build_events(sym, f, fund, params, bar_close), bar_close)
+    past = past_results(M.build_events(sym, f, fund, params, bar_close, bar_ms=bar_ms), bar_close)
     hist_r = S.history_score(past)
     prem = client.get("/fapi/v1/premiumIndex", symbol=sym)
     try:  # for information only
@@ -175,7 +191,7 @@ def make_setup(client, sym, info, f, fund, params, row, bar_close, equity):
         "past_avg_r": round(float(np.mean(past)), 3) if past else None,
         "spread_bps": round(spread, 2), "funding_24h": float(row.funding_24h),
         "funding_rate": float(prem["lastFundingRate"]), "open_interest_usdt": oi,
-        "exit_by": bar_close + C.MAX_HOLD_BARS * C.BAR_MS,
+        "exit_by": bar_close + C.MAX_HOLD_MS,
     }, None
 
 
@@ -193,12 +209,13 @@ def shortlist(setups, closes):
     return picked
 
 
-def run_scan(client, equity=C.START_EQUITY, history=()):
+def run_scan(client, equity=C.START_EQUITY, history=(), timeframe=C.DEFAULT_TIMEFRAME):
     """history: closed paper trades, used for the loss protections."""
-    approved, params, reason = load_verdict()
+    bar_ms = C.TIMEFRAMES[timeframe]
+    approved, params, reason = load_verdict(timeframe)
     paused, cooldown = P.pause_until(history), P.cooldowns(history)
     now = client.server_time()
-    bar_close = now // C.BAR_MS * C.BAR_MS
+    bar_close = now // bar_ms * bar_ms
     symbols = {s: i for s, i in client.symbols().items() if i["status"] == "TRADING"}
     volume = {t["symbol"]: float(t["quoteVolume"]) for t in client.get("/fapi/v1/ticker/24hr")}
     candidates = [s for s in symbols if volume.get(s, 0) >= C.LIVE_MIN_24H_VOLUME
@@ -212,15 +229,15 @@ def run_scan(client, equity=C.START_EQUITY, history=()):
         if n % 5 == 0:
             save_progress(n, len(candidates), f"Checking coins: {n} of {len(candidates)}")
         try:
-            k = check_klines(update_klines(client, sym, now, symbols[sym]["onboardDate"]), sym)
-            if k.empty or int(k.index[-1]) + C.BAR_MS != bar_close:
+            k = check_klines(update_klines(client, sym, now, symbols[sym]["onboardDate"], timeframe), sym, bar_ms)
+            if k.empty or int(k.index[-1]) + bar_ms != bar_close:
                 raise DataError("the latest closed candle is missing")
-            grid = S.to_grid(S.trim_dead(k))
+            grid = S.to_grid(S.trim_dead(k), bar_ms)
             # First pass without funding, so we only download funding for coins that need it.
-            f = S.features(grid, no_funding)
+            f = S.features(grid, no_funding, bar_ms)
             f["funding_24h"] = 0.0
             first = S.signals(f, params)
-            if first.empty or int(first.index[-1]) + C.BAR_MS != bar_close:
+            if first.empty or int(first.index[-1]) + bar_ms != bar_close:
                 near = watch_level(f, params)
                 if near and cooldown.get(sym, 0) <= bar_close:
                     watch.append((near[2], sym, near[0], near[1], float(f.atr.iloc[-1])))
@@ -231,12 +248,13 @@ def run_scan(client, equity=C.START_EQUITY, history=()):
             fund = update_funding(client, sym, now, symbols[sym]["onboardDate"])
             if fund.empty or now - int(fund.index[-1]) > 9 * 3_600_000:
                 raise DataError("funding data is out of date")
-            f = S.features(grid, fund)
+            f = S.features(grid, fund, bar_ms)
             sig = S.signals(f, params)
-            if sig.empty or int(sig.index[-1]) + C.BAR_MS != bar_close:
+            if sig.empty or int(sig.index[-1]) + bar_ms != bar_close:
                 removed[sym] = "funding cost too high"
                 continue
-            setup, why = make_setup(client, sym, symbols[sym], f, fund, params, sig.iloc[-1], bar_close, equity)
+            setup, why = make_setup(client, sym, symbols[sym], f, fund, params, sig.iloc[-1], bar_close, equity,
+                                    bar_ms)
             if setup is None:
                 removed[sym] = why
             else:
@@ -254,6 +272,7 @@ def run_scan(client, equity=C.START_EQUITY, history=()):
     # Check the time again: slow downloads can make a signal too old.
     finished = client.server_time()
     age_min = (finished - bar_close) / 60_000
+    max_age = age_limit_min(timeframe)
     if not top:
         status, message = "NO TRADE", "No coin passed every rule"
     elif not approved:
@@ -261,14 +280,14 @@ def run_scan(client, equity=C.START_EQUITY, history=()):
     elif paused > bar_close:
         until = pd.Timestamp(paused, unit="ms").strftime("%Y-%m-%d %H:%M UTC")
         status, message = "NO TRADE", f"New trades are paused after recent losses until {until}"
-    elif age_min > C.LIVE_MAX_SIGNAL_AGE_MIN:
-        status, message = "NO TRADE", f"Signals are {age_min:.0f} min old (limit {C.LIVE_MAX_SIGNAL_AGE_MIN}). Wait for the next 4h candle"
+    elif age_min > max_age:
+        status, message = "NO TRADE", f"Signals are {age_min:.0f} min old (limit {max_age}). Wait for the next {timeframe} candle"
     else:
         status, message = top[0]["side"], f"Best setup: {top[0]['symbol']} (paper trading only)"
-    return {"status": status, "message": message, "approved": approved, "params": params,
+    return {"status": status, "message": message, "approved": approved, "params": params, "timeframe": timeframe,
             "paused_until": paused,
             "bar_close": bar_close, "scanned_at": finished, "signal_age_min": round(age_min, 1),
-            "fresh": age_min <= C.LIVE_MAX_SIGNAL_AGE_MIN, "coins_checked": len(candidates),
+            "fresh": age_min <= max_age, "coins_checked": len(candidates),
             "equity": equity, "shortlist": top, "best": top[0] if top else None, "extras": extras,
             "removed": removed, "errors": errors}
 
@@ -287,6 +306,7 @@ def save_history(result):
     found += [(x, False) for x in result.get("extras", []) if x["kind"] == "similar"]
     keep = ("symbol", "side", "entry", "stop", "target", "qty", "planned_loss", "score")
     rows = [{**{k: x.get(k) for k in keep}, "bar_close": result["bar_close"],
+             "timeframe": result.get("timeframe", C.DEFAULT_TIMEFRAME),
              "scanned_at": result["scanned_at"], "approved": ok} for x, ok in found]
     if rows:
         try:
@@ -296,13 +316,14 @@ def save_history(result):
             print(f"Couldn't save the signal history ({type(e).__name__})", flush=True)
 
 
-def scan_and_save(client=None, equity=C.START_EQUITY, history=()):
+def scan_and_save(client=None, equity=C.START_EQUITY, history=(), timeframe=C.DEFAULT_TIMEFRAME):
     """Raises Busy, without changing the saved result, if another scan or update is running."""
     with data_lock():
         try:
-            result = run_scan(client or Client(), equity, history)
+            result = run_scan(client or Client(), equity, history, timeframe)
         except Exception as e:  # any failure must replace the old signal
             result = {"status": "DATA ERROR", "message": f"{type(e).__name__}: {e}", "approved": False,
+                      "timeframe": timeframe,
                       "fresh": False, "shortlist": [], "best": None,
                       "scanned_at": int(pd.Timestamp.now(tz="UTC").timestamp() * 1000)}
         write_json(LATEST, result)
@@ -311,18 +332,22 @@ def scan_and_save(client=None, equity=C.START_EQUITY, history=()):
 
 
 def main():
-    from . import crosscheck, gemini_scan
+    from . import crosscheck
     from .paper import load
     from .review import review_and_save, show
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--timeframe", choices=list(C.TIMEFRAMES), default=C.DEFAULT_TIMEFRAME,
+                    help=f"candle timeframe to scan (only {C.DEFAULT_TIMEFRAME} is backtested)")
+    timeframe = ap.parse_args().timeframe
     account = load()
     try:
-        r = scan_and_save(equity=account["equity"], history=account["closed"])
+        r = scan_and_save(equity=account["equity"], history=account["closed"], timeframe=timeframe)
     except Busy as e:
         raise SystemExit(str(e))
     print(f"\n{r['status']}: {r['message']}")
     if r["status"] == "DATA ERROR":
         raise SystemExit(1)
-    print(f"Strategy: {r['params']}\nCoins checked: {r['coins_checked']} | signal age: {r['signal_age_min']} min | "
+    print(f"Timeframe: {r['timeframe']} | strategy: {r['params']}\nCoins checked: {r['coins_checked']} | signal age: {r['signal_age_min']} min | "
           f"removed by live checks: {r['removed']} | data errors: {r['errors']}")
     for n, s in enumerate(r["shortlist"], 1):
         label = "" if r["status"] in ("LONG", "SHORT") else "  [RESEARCH ONLY]"
@@ -333,14 +358,9 @@ def main():
     if r["shortlist"]:
         save_progress(1, 1, "Checking the news with Gemini (up to about 4 minutes if it's slow)...")
         show(review_and_save(r))
-    # This runs last and never gets r["shortlist"], so it can't affect or copy Python's picks.
-    ideas = gemini_scan.run_and_save(
-        r["scanned_at"], account["equity"],
-        progress=lambda n: save_progress(1, 1, f"Gemini is making its own picks (step {n})..."))
-    gemini_scan.show(ideas)
-    # Both lists are final now, so checking them can't change either one.
-    save_progress(1, 1, "Cross-checking Python's and Gemini's coins...")
-    crosscheck.run_and_save(r, ideas, account["equity"])
+    # Python's list is final now, so the checks and Gemini's opinion can't change it.
+    save_progress(1, 1, "Cross-checking Python's coins and asking Gemini's opinion...")
+    crosscheck.run_and_save(r, {"picks": []}, account["equity"])
     crosscheck.show()
 
 

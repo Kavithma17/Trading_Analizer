@@ -18,6 +18,7 @@ class ScanJob:
     def __init__(self):
         self.proc = None
         self.started = 0.0
+        self.timeframe = C.DEFAULT_TIMEFRAME
         self._lock = threading.Lock()
 
     @property
@@ -27,17 +28,21 @@ class ScanJob:
     def running(self):
         return self.proc is not None and self.proc.poll() is None
 
-    def start(self, command=None):
-        """Start a scan. Returns False if one is already running."""
+    def start(self, timeframe=C.DEFAULT_TIMEFRAME, command=None):
+        """Start a scan on this candle timeframe. Returns False if one is already running."""
+        if timeframe not in C.TIMEFRAMES:
+            raise ValueError(f"Unknown timeframe: {timeframe}")
         with self._lock:
             if self.running():
                 return False
+            self.timeframe = timeframe
             C.RESULTS.mkdir(exist_ok=True)
             PROGRESS.unlink(missing_ok=True)
             self.started = time.time()
             with open(self.log, "wb") as out:
                 self.proc = subprocess.Popen(
-                    command or [sys.executable, "-X", "utf8", "-u", "-m", "analyzer.scan"], cwd=C.ROOT,
+                    command or [sys.executable, "-X", "utf8", "-u", "-m", "analyzer.scan", "--timeframe", timeframe],
+                    cwd=C.ROOT,
                     stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                     creationflags=subprocess.CREATE_NO_WINDOW)
             return True

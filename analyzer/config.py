@@ -7,13 +7,24 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
-KLINES = DATA / "klines_4h"
+KLINES = DATA / "klines_4h"  # the default timeframe's candles (see klines_dir)
 FUNDING = DATA / "funding"
 RESULTS = ROOT / "results"
 
 BASE_URL = "https://fapi.binance.com"
 BAR_MS = 4 * 60 * 60 * 1000
 DAY_MS = 24 * 60 * 60 * 1000
+
+# ---- Candle timeframes the dashboard can scan ----
+# The backtest, its approval and paper trading use ONLY the default (4h). Scans on the
+# others use the same rules, counted in candles of that timeframe, but are never approved.
+TIMEFRAMES = {"15m": 15 * 60 * 1000, "1h": 60 * 60 * 1000, "4h": BAR_MS, "1d": DAY_MS}
+DEFAULT_TIMEFRAME = "4h"
+LIVE_HISTORY_DAYS = 260  # the other timeframes download only this much history (the rules need 200 days)
+
+
+def klines_dir(timeframe=DEFAULT_TIMEFRAME):
+    return DATA / f"klines_{timeframe}"
 
 # ---- Test windows (UTC) ----
 HISTORY_START = "2021-01-01"
@@ -43,7 +54,8 @@ MIN_ATR_PCT = 0.004
 MAX_ATR_PCT = 0.06
 MAX_STOP_PCT = 0.15             # far from liquidation at 2x isolated margin
 MAX_DAILY_FUNDING_COST = 0.0015 # skip if the last 24h cost this side more
-MAX_HOLD_BARS = 42              # 7 days
+MAX_HOLD_MS = 7 * DAY_MS        # close a trade after 7 days
+MAX_HOLD_BARS = MAX_HOLD_MS // BAR_MS  # 42 candles on 4h
 
 RSI_BARS = 14
 BAND_BARS = 20

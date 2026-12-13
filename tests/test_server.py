@@ -12,13 +12,13 @@ from analyzer import server
 
 class FakeJob:
     def __init__(self):
-        self.active, self.starts = False, 0
+        self.active, self.starts, self.timeframe, self.stopped = False, 0, None, []
 
     def running(self):
         return self.active
 
-    def start(self):
-        self.active, self.starts = True, self.starts + 1
+    def start(self, timeframe="4h"):
+        self.active, self.starts, self.timeframe = True, self.starts + 1, timeframe
         return True
 
     def failure(self):
@@ -34,7 +34,7 @@ def site(monkeypatch):
     job = FakeJob()
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
-    srv = uvicorn.Server(uvicorn.Config(server.create_app(job), log_level="error"))
+    srv = uvicorn.Server(uvicorn.Config(server.create_app(job, on_stop=lambda: job.stopped.append(1)), log_level="error"))
     thread = threading.Thread(target=srv.run, kwargs={"sockets": [sock]}, daemon=True)
     thread.start()
     deadline = time.time() + 10
@@ -78,3 +78,23 @@ def test_button_starts_one_scan_and_hides_older_results(site):
     assert job.starts == 1
     s = requests.get(url + "/api/state", timeout=20).json()
     assert s["running"] and s["scan"] is None and s["progress"]["message"] == "halfway"
+    assert job.timeframe == "4h" and s["scan_timeframe"] == "4h"
+
+
+def test_button_scans_the_chosen_timeframe(site):
+    url, job = site
+    headers = {"X-Scanner": "dashboard"}
+    assert requests.post(url + "/api/scan?timeframe=2h", headers=headers, timeout=20).status_code == 400
+    assert job.starts == 0
+    assert requests.post(url + "/api/scan?timeframe=15m", headers=headers, timeout=20).status_code == 200
+    s = requests.get(url + "/api/state", timeout=20).json()
+    assert job.timeframe == "15m" and s["scan_timeframe"] == "15m"
+    assert set(s["timing"]) == {"15m", "1h", "4h", "1d"}
+
+
+
+def test_only_the_dashboard_can_stop_the_server(site):
+    url, job = site
+    assert requests.post(url + "/api/stop", timeout=20).status_code == 403 and not job.stopped
+    assert requests.post(url + "/api/stop", headers={"X-Scanner": "dashboard"}, timeout=20).status_code == 200
+    assert job.stopped

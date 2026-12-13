@@ -158,3 +158,36 @@ def test_portfolio_waits_before_trading_same_coin_and_carries_history():
     history = []
     M.portfolio(ev, 0, d, history)
     assert M.portfolio(ev, d, 9 * d, history).entry_time.tolist() == [2 * d]
+
+
+@pytest.mark.parametrize("timeframe", ["15m", "1h", "1d"])
+def test_other_timeframes_have_no_lookahead(timeframe):
+    """The same rules on other candle sizes: the daily trend uses only complete days."""
+    bar_ms = C.TIMEFRAMES[timeframe]
+    n = 400 if timeframe == "1d" else 3000
+    df, fund = fake_coin(n)
+    df.index = pd.Index(T0 + np.arange(n) * bar_ms, name="open_time")
+    fund.index = np.arange(T0, T0 + len(fund) * 8 * 3_600_000, 8 * 3_600_000)[:len(fund)]
+    full = S.features(S.to_grid(df, bar_ms), fund, bar_ms)
+    assert full.ema_slow.notna().any()
+    assert (full.close_time - full.index == bar_ms).all()
+    for cut in (n // 2, n // 2 + 1, n - 1):
+        past = df.iloc[:cut]
+        end = past.index[-1] + bar_ms
+        part = S.features(S.to_grid(past, bar_ms), fund[fund.index <= end], bar_ms)
+        pd.testing.assert_frame_equal(part, full.iloc[:cut], check_freq=False)
+
+
+def test_hold_limit_is_seven_days_on_every_timeframe():
+    for timeframe, bar_ms in C.TIMEFRAMES.items():
+        assert (C.MAX_HOLD_MS // bar_ms) * bar_ms == 7 * C.DAY_MS, timeframe
+    assert C.MAX_HOLD_BARS == 42
+
+
+def test_only_the_default_timeframe_can_be_approved(monkeypatch):
+    from analyzer import scan
+    monkeypatch.setattr(scan, "_load_verdict", lambda: (True, C.PARAM_GRID[0], "Passed every check"))
+    assert scan.load_verdict()[0] is True
+    for timeframe in set(C.TIMEFRAMES) - {C.DEFAULT_TIMEFRAME}:
+        assert scan.load_verdict(timeframe)[0] is False
+    assert scan.age_limit_min("15m") == 15 and scan.age_limit_min("4h") == C.LIVE_MAX_SIGNAL_AGE_MIN

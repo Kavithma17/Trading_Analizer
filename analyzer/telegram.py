@@ -26,7 +26,6 @@ HELP = """Futures Scanner (paper trading only)
 
 /scan - look for the best coins now
 /status - show Python's latest result
-/gemini - show Gemini's own 3 ideas (untested)
 /backtest - show the backtest results
 /paper - show the paper trades
 /help - show this list
@@ -85,7 +84,8 @@ def scan_text():
     r = state.scan_view()
     if r is None:
         return "No results yet. Send /scan to start a scan."
-    out = [f"{r['status']}: {r['message']}", f"Scanned: {when(r['scanned_at'])}"]
+    tf = r.get("timeframe", "4h")
+    out = [f"{r['status']}: {r['message']}", f"Scanned: {when(r['scanned_at'])} ({tf} candles)"]
     if r["status"] == "DATA ERROR":
         return "\n".join(out + ["Don't use any earlier signal."])
     if r["coins"] and not r["usable"]:
@@ -93,7 +93,7 @@ def scan_text():
     for x in r["coins"]:
         out.append(f"\n#{x['rank']} {x['symbol']} {x['side']}\n{x['label']}\n{verdict_text(x)}")
         if x["kind"] == "watch":
-            out.append(f"Needs a 4h close {'above' if x['side'] == 'LONG' else 'below'} {x['entry']:g}, "
+            out.append(f"Needs a {tf} close {'above' if x['side'] == 'LONG' else 'below'} {x['entry']:g}, "
                        "plus every other rule. The prices below are estimates.")
         average = "none" if x["backtest_average"] is None else f"{x['backtest_average']:+.2f} USDT"
         score = "none yet" if x["score"] is None else f"{x['score']}/100"
@@ -111,29 +111,10 @@ def scan_text():
     if r["coins"]:
         out.append("\nProfit and loss don't include funding or price gaps. Scores and ratings aren't chances "
                    "of winning.")
-    t = state.timing()
+    t = state.timing(timeframe=tf)
     if t["too_old"]:
-        out.append(f"\nSignals from the last 4h candle are too old to use. The next candle closes at "
+        out.append(f"\nSignals from the last {tf} candle are too old to use. The next candle closes at "
                    f"{when(t['next_close'])}. Scan soon after that.")
-    return "\n".join(out)
-
-
-def gemini_text():
-    g = state.gemini_view()
-    if g is None:
-        return "Gemini has no ideas for the latest scan. Send /scan to run both scanners."
-    out = ["GEMINI'S OWN IDEAS", "UNTESTED: these aren't trade signals, so don't trade them.",
-           f"Finished: {when(g['scanned_at'])}"]
-    if g["error"]:
-        return "\n".join(out + ["", "No ideas: " + g["error"][:500]])
-    if g["expired"]:
-        out.append("OLD: these are more than 30 minutes old, so the prices may have changed.")
-    for p in g["picks"]:
-        out.append(f"\n#{p['rank']} {p['symbol']} {p['side']}\n{verdict_text(p)}\n"
-                   f"Entry {p['entry']:g} | Stop {p['stop']:g} | Target {p['target']:g}\n"
-                   f"If target is hit: +{p['target_profit']:.2f} USDT | If stop is hit: -{p['planned_loss']:.2f} USDT\n"
-                   f"Gemini's opinion: {p['opinion_score']}/100\n{p['reason']}")
-    out.append("\nOpinion scores aren't chances of winning. Profit and loss don't include funding or price gaps.")
     return "\n".join(out)
 
 
@@ -209,13 +190,6 @@ class Bot:
             return "The last scan didn't finish. Don't use any older signal. Send /scan to try again."
         return scan_text()
 
-    def gemini(self):
-        if self.job.running() or is_busy():
-            return "A scan or data update is running, so older ideas are hidden. Try again soon."
-        if self.job.failure():
-            return "The last scan didn't finish. Don't use any older ideas. Send /scan to try again."
-        return gemini_text()
-
     def handle(self, message):
         sender, chat = message.get("from", {}).get("id"), message.get("chat", {})
         text = (message.get("text") or "").strip()
@@ -230,7 +204,7 @@ class Bot:
         if sender != self.owner:
             return
         command = text.split()[0].split("@")[0].lower()
-        actions = {"/scan": self.start_scan, "/status": self.status, "/gemini": self.gemini,
+        actions = {"/scan": self.start_scan, "/status": self.status,
                    "/backtest": backtest_text, "/paper": paper_text}
         self.api.send(self.owner, actions.get(command, lambda: HELP)())
 
@@ -238,8 +212,6 @@ class Bot:
         """Send the result once the scan ends. If sending fails, try again next time."""
         if self.waiting and not self.job.running():
             self.api.send(self.owner, self.status())
-            if not self.job.failure() and state.gemini_view():
-                self.api.send(self.owner, self.gemini())  # separate message, so the lists don't get mixed up
             self.waiting = False
 
     def run(self):

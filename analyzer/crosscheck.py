@@ -1,12 +1,13 @@
-"""Cross-check both lists. This can't change the scans or open trades.
+"""Cross-check Python's coins. This can't change the scan or open trades.
 
-1. Python runs the same checks on its own coins and on Gemini's ideas.
-2. Gemini gives an opinion on Python's coins. It's shown separately and never counts as a check.
+1. Python runs the same checks on every coin it chose.
+2. Gemini gives an opinion on those coins. It's shown separately and never counts as a check.
 
 Two more checks, signal age and backtest approval, run each time the results are shown
 (see state.py), because they can change after the scan.
 """
 import json
+import time
 
 import numpy as np
 
@@ -15,11 +16,11 @@ from . import scan
 from . import strategy as S
 from .binance import BlockedError, Client, DataError
 from .data import check_klines, load_klines, update_funding, write_json
-from .gemini_scan import closed_candles
 from .lock import data_lock
 from .review import DEFAULT_MODEL, ReviewError, ask_gemini, check_numbers, setting
 
 OPINIONS = ("AGREE", "DISAGREE", "UNSURE")
+CANDLES = 50  # closed candles sent to Gemini for each timeframe
 SCHEMA = {
     "type": "object",
     "properties": {"reviews": {"type": "array", "items": {
@@ -46,7 +47,7 @@ def result_file():
     return C.RESULTS / "crosscheck.json"
 
 
-def entry_checks(f, side, params):
+def entry_checks(f, side, params, timeframe=C.DEFAULT_TIMEFRAME):
     """The trading rules from strategy.signals, shown one by one for the last closed candle.
 
     Tests make sure that these all pass exactly when strategy.signals gives a signal.
@@ -67,26 +68,26 @@ def entry_checks(f, side, params):
         complete = len(recent) == params["breakout"] and recent[["high", "low"]].notna().all().all()
         broke = complete and (x.close > recent.high.max() if side > 0 else x.close < recent.low.min())
         out += [("Daily trend matches the direction", with_trend),
-                ("4h candle closed past its recent high or low", broke),
-                (f"4h volume at least {C.MIN_VOLUME_RATIO}x average", x.volume_ratio >= C.MIN_VOLUME_RATIO)]
+                (f"{timeframe} candle closed past its recent high or low", broke),
+                (f"{timeframe} volume at least {C.MIN_VOLUME_RATIO}x average", x.volume_ratio >= C.MIN_VOLUME_RATIO)]
     elif kind == "pullback":
         level = params["rsi"] if side > 0 else 100 - params["rsi"]
         out += [("Daily trend matches the direction", with_trend),
                 ("RSI recovered after a pullback", side * (prev.rsi - level) < 0 and side * (x.rsi - level) >= 0),
-                ("4h volume data is available", np.isfinite(x.volume_ratio))]
+                (f"{timeframe} volume data is available", np.isfinite(x.volume_ratio))]
     elif kind == "reversion":
         band, band_prev = (r.bb_mid - side * params["band"] * r.bb_std for r in (x, prev))
         out += [("No strong daily trend", gap < C.MAX_RANGE_GAP),
                 ("Price closed back inside its Bollinger Bands",
                  side * (prev.close - band_prev) < 0 and side * (x.close - band) >= 0),
-                ("4h volume data is available", np.isfinite(x.volume_ratio))]
+                (f"{timeframe} volume data is available", np.isfinite(x.volume_ratio))]
     else:
         raise ValueError(f"Unknown strategy: {kind}")
     out.append(("Funding cost is low enough", side * x.funding_24h <= C.MAX_DAILY_FUNDING_COST))
     return out
 
 
-def trade_checks(f, idea, side, params, book, tick, equity):
+def trade_checks(f, idea, side, params, book, tick, equity, timeframe=C.DEFAULT_TIMEFRAME):
     """Check the live price, and the idea's own stop, target and size."""
     x = f.iloc[-1]
     bid, ask = float(book["bidPrice"]), float(book["askPrice"])
@@ -100,7 +101,7 @@ def trade_checks(f, idea, side, params, book, tick, equity):
         return abs(actual - expected) <= 0.05 * expected + tick
     return [
         ("Bid/ask spread is small enough", (ask - bid) / ((ask + bid) / 2) * 1e4 <= C.LIVE_MAX_SPREAD_BPS),
-        ("Price hasn't moved too far since the 4h close", abs(live - x.close) <= C.LIVE_MAX_DRIFT_ATR * x.atr),
+        (f"Price hasn't moved too far since the {timeframe} close", abs(live - x.close) <= C.LIVE_MAX_DRIFT_ATR * x.atr),
         ("Stop and target match the backtested rules",
          close_to(side * (idea["entry"] - idea["stop"]), stop_dist)
          and close_to(side * (idea["target"] - idea["entry"]), target_dist)),
@@ -108,31 +109,47 @@ def trade_checks(f, idea, side, params, book, tick, equity):
     ]
 
 
-def check_idea(client, info, idea, params, bar_close, equity, now):
+def check_idea(client, info, idea, params, bar_close, equity, now, timeframe=C.DEFAULT_TIMEFRAME):
     """Return {"checks": [...]}, or {"error": why} if the coin couldn't be checked."""
     sym, side = idea["symbol"], 1 if idea["side"] == "LONG" else -1
+    bar_ms = C.TIMEFRAMES[timeframe]
     try:
         if sym not in info:
             raise DataError("this coin isn't available")
-        k = check_klines(load_klines(sym), sym)  # already updated by the scan that just finished
-        k = k[k.index + C.BAR_MS <= bar_close]
-        if len(k) < 2 or int(k.index[-1]) + C.BAR_MS != bar_close:
-            raise DataError("the scan's 4h candle is missing")
-        grid = S.to_grid(S.trim_dead(k))
-        if len(grid) < 2 or int(grid.index[-1]) + C.BAR_MS != bar_close:
-            raise DataError("there was no trading in the scan's 4h candle")
+        k = check_klines(load_klines(sym, timeframe), sym, bar_ms)  # already updated by the scan that just finished
+        k = k[k.index + bar_ms <= bar_close]
+        if len(k) < 2 or int(k.index[-1]) + bar_ms != bar_close:
+            raise DataError(f"the scan's {timeframe} candle is missing")
+        grid = S.to_grid(S.trim_dead(k), bar_ms)
+        if len(grid) < 2 or int(grid.index[-1]) + bar_ms != bar_close:
+            raise DataError(f"there was no trading in the scan's {timeframe} candle")
         fund = update_funding(client, sym, now, info[sym]["onboardDate"])
         if fund.empty or now - int(fund.index[-1]) > 9 * 3_600_000:
             raise DataError("funding data is out of date")
-        f = S.features(grid, fund)
+        f = S.features(grid, fund, bar_ms)
         tick = next(float(x["tickSize"]) for x in info[sym]["filters"] if x["filterType"] == "PRICE_FILTER")
         book = client.get("/fapi/v1/ticker/bookTicker", symbol=sym)
-        rows = entry_checks(f, side, params) + trade_checks(f, idea, side, params, book, tick, equity)
+        rows = (entry_checks(f, side, params, timeframe)
+                + trade_checks(f, idea, side, params, book, tick, equity, timeframe))
         return {"side": idea["side"], "checks": [{"name": n, "ok": bool(ok)} for n, ok in rows]}
     except BlockedError:
         raise
     except (DataError, KeyError, ValueError, StopIteration) as e:
         return {"side": idea["side"], "error": str(e)[:200] or "the data isn't available"}
+
+
+def closed_candles(client, symbol, interval):
+    """The newest closed candles. Raises DataError if any are missing."""
+    step = {"1h": 1, "4h": 4, "1d": 24}[interval] * 3_600_000
+    last_open = client.server_time() // step * step - step  # the newest candle that has closed
+    first_open = last_open - (CANDLES - 1) * step
+    rows = client.klines(symbol, interval, first_open, last_open, limit=CANDLES)
+    if [int(r[0]) for r in rows] != [first_open + i * step for i in range(CANDLES)]:
+        raise DataError(f"{symbol}: some {interval} candles are missing")
+    return {"symbol": symbol, "interval": interval,
+            "columns": ["open_time_utc", "open", "high", "low", "close", "volume_million_usdt"],
+            "candles": [[time.strftime("%Y-%m-%d %H:%M", time.gmtime(int(r[0]) / 1000)),
+                         *(float(x) for x in r[1:5]), round(float(r[7]) / 1e6, 3)] for r in rows]}
 
 
 def parse_opinions(text, symbols):
@@ -164,7 +181,9 @@ def gemini_opinions(client, coins):
 
 def run_and_save(result, gemini, equity, client=None):
     """Never raises an error. result is the Python scan, and gemini is Gemini's own scan."""
-    out = {"for_scan": result["scanned_at"], "bar_close": result.get("bar_close"), "python": {}, "gemini": {},
+    timeframe = result.get("timeframe", C.DEFAULT_TIMEFRAME)
+    out = {"for_scan": result["scanned_at"], "bar_close": result.get("bar_close"), "timeframe": timeframe,
+           "python": {}, "gemini": {},
            "opinions": {}, "error": None, "opinion_error": None}
     coins = ([{**x, "kind": "setup"} for x in result["shortlist"]] + result.get("extras", []))[:C.SHORTLIST]
     client = client or Client(retries=2)
@@ -174,7 +193,7 @@ def run_and_save(result, gemini, equity, client=None):
             for name, ideas in (("python", coins), ("gemini", gemini.get("picks") or [])):
                 for x in ideas:
                     out[name][x["symbol"]] = check_idea(client, info, x, result["params"],
-                                                        result["bar_close"], equity, now)
+                                                        result["bar_close"], equity, now, timeframe)
     except Exception as e:
         out["error"] = str(e)[:200] if isinstance(e, DataError) else f"The checks failed ({type(e).__name__})"
     if coins and out["error"] is None:
@@ -193,12 +212,11 @@ def run_and_save(result, gemini, equity, client=None):
 
 def show():
     from . import state  # imported here because state also imports this file
-    python, gemini = state.scan_view() or {}, state.gemini_view() or {}
+    python = state.scan_view() or {}
     print("\nCROSS-CHECK")
-    for source, coins in (("Python", python.get("coins", [])), ("Gemini", gemini.get("picks", []))):
-        for x in coins:
-            v, opinion = x["verdict"], x.get("opinion")
-            note = f" | Gemini's opinion: {opinion['opinion']}" if opinion else ""
-            print(f"  {source} #{x['rank']} {x['symbol']} {x['side']}: {v['summary']} - {v['result']}{note}")
+    for x in python.get("coins", []):
+        v, opinion = x["verdict"], x.get("opinion")
+        note = f" | Gemini's opinion: {opinion['opinion']}" if opinion else ""
+        print(f"  #{x['rank']} {x['symbol']} {x['side']}: {v['summary']} - {v['result']}{note}")
     if python.get("opinion_error"):
         print("  Gemini's opinion:", python["opinion_error"].encode("ascii", "replace").decode())

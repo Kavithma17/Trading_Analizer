@@ -7,7 +7,7 @@ from . import protections as P
 from . import strategy as S
 
 
-def simulate_signal(o, h, l, c, i, side, stop_dist, target_dist):
+def simulate_signal(o, h, l, c, i, side, stop_dist, target_dist, hold_bars=C.MAX_HOLD_BARS):
     """Simulate one signal from candle i, entering at the NEXT candle's open.
 
     Returns (entry, exit price, exit candle, reason), or None if it can't be completed.
@@ -22,7 +22,7 @@ def simulate_signal(o, h, l, c, i, side, stop_dist, target_dist):
     stop, target = entry - side * stop_dist, entry + side * target_dist
     if min(stop, target) <= 0:
         return None
-    last = e + C.MAX_HOLD_BARS - 1
+    last = e + hold_bars - 1
     for j in range(e, min(last, n - 1) + 1):
         if not np.isfinite(o[j]):
             continue  # missing candle: the next real open can still gap past the stop
@@ -42,21 +42,22 @@ def simulate_signal(o, h, l, c, i, side, stop_dist, target_dist):
     return entry, c[n - 1], n - 1, "data_end"
 
 
-def build_events(symbol, f, funding, params, data_end, cost_mult=1.0):
+def build_events(symbol, f, funding, params, data_end, cost_mult=1.0, bar_ms=C.BAR_MS):
     """Simulate every signal for one coin. Results are in R (1 = the planned loss)."""
     sig = S.signals(f, params)
     o, h, l, c = (f[x].to_numpy() for x in ("open", "high", "low", "close"))
     t0 = int(f.index[0]) if len(f) else 0
     ft = funding.index.to_numpy()
     cum = np.concatenate([[0.0], np.cumsum(funding.to_numpy())])
-    still_trading = len(f) > 0 and int(f.index[-1]) + C.BAR_MS >= data_end
+    still_trading = len(f) > 0 and int(f.index[-1]) + bar_ms >= data_end
     rows = []
     for t, s in zip(sig.index, sig.itertuples(index=False)):
-        res = simulate_signal(o, h, l, c, (int(t) - t0) // C.BAR_MS, s.side, s.stop_dist, s.target_dist)
+        res = simulate_signal(o, h, l, c, (int(t) - t0) // bar_ms, s.side, s.stop_dist, s.target_dist,
+                              C.MAX_HOLD_MS // bar_ms)
         if res is None or (res[3] == "data_end" and still_trading):
             continue  # the result isn't known yet
         entry, exit_, j, reason = res
-        entry_time, exit_time = int(t) + C.BAR_MS, t0 + (j + 1) * C.BAR_MS
+        entry_time, exit_time = int(t) + bar_ms, t0 + (j + 1) * bar_ms
         paid = cum[np.searchsorted(ft, exit_time, "right")] - cum[np.searchsorted(ft, entry_time, "right")]
         # Count funding costs in full, but don't count funding income.
         funding_cost = max(s.side * paid, 0.0) * cost_mult

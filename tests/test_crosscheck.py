@@ -6,7 +6,7 @@ import pytest
 
 from analyzer import config as C
 from analyzer import crosscheck as X
-from analyzer import gemini_scan, review, scan, state
+from analyzer import review, scan, state
 from analyzer import strategy as S
 from analyzer.binance import DataError
 from test_core import fake_coin
@@ -24,7 +24,7 @@ def safe_files(tmp_path, monkeypatch):
     monkeypatch.setattr(scan, "LATEST", tmp_path / "scan.json")
     monkeypatch.setattr(review, "REVIEW", tmp_path / "review.json")
     monkeypatch.setattr(state, "VERDICT", tmp_path / "verdict.json")
-    monkeypatch.setattr(scan, "load_verdict", lambda: (True, {}, "ok"))
+    monkeypatch.setattr(scan, "load_verdict", lambda timeframe="4h": (True, {}, "ok"))
 
 
 @pytest.mark.parametrize("params", C.PARAM_GRID, ids=str)
@@ -61,15 +61,12 @@ def test_trade_checks_find_each_problem():
         failed(book={"bidPrice": "0", "askPrice": "1"})
 
 
-def save(ok=True, kind="setup", pick=IDEA, opinion="DISAGREE", **cross):
+def save(ok=True, kind="setup", opinion="DISAGREE", **cross):
     setup = [IDEA] if kind == "setup" else []
     extras = [] if kind == "setup" else [{**IDEA, "kind": kind, "score": None, "distance_pct": 0.01}]
     scan.LATEST.write_text(json.dumps({
         "status": "LONG", "message": "m", "approved": True, "fresh": True, "bar_close": BAR,
         "scanned_at": BAR + MINUTE, "shortlist": setup, "extras": extras}))
-    gemini_scan.result_file().write_text(json.dumps({
-        "for_scan": BAR + MINUTE, "scanned_at": BAR + 2 * MINUTE, "model": "m", "error": None,
-        "coins_checked": [], "data_calls": 0, "picks": [{**pick, "opinion_score": 99, "reason": "r"}]}))
     row = {"side": "LONG", "checks": [{"name": "Rule", "ok": ok}]}
     X.result_file().write_text(json.dumps({
         "for_scan": BAR + MINUTE, "bar_close": BAR, "error": None, "opinion_error": None,
@@ -79,7 +76,7 @@ def save(ok=True, kind="setup", pick=IDEA, opinion="DISAGREE", **cross):
 
 def verdicts(minutes=5):
     now = BAR + minutes * MINUTE
-    return state.scan_view(now)["coins"][0]["verdict"], state.gemini_view(now)["picks"][0]["verdict"]
+    return [state.scan_view(now)["coins"][0]["verdict"]]
 
 
 def test_recommended_needs_every_check_and_a_current_python_signal(monkeypatch):
@@ -93,7 +90,7 @@ def test_recommended_needs_every_check_and_a_current_python_signal(monkeypatch):
         assert all(not v["recommended"] and v["passed"] == v["total"] for v in verdicts())
     save()
     assert not any(v["recommended"] for v in verdicts(minutes=31))
-    monkeypatch.setattr(scan, "load_verdict", lambda: (False, {}, "failed"))
+    monkeypatch.setattr(scan, "load_verdict", lambda timeframe="4h": (False, {}, "failed"))
     assert all(not v["recommended"] and "backtest" in v["why"] for v in verdicts())
 
 

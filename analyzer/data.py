@@ -38,14 +38,14 @@ def write_json(path, obj):
     write_atomic(path, lambda p: p.write_text(json.dumps(obj, indent=2), encoding="utf-8"))
 
 
-def check_klines(df, symbol):
+def check_klines(df, symbol, bar_ms=C.BAR_MS):
     """Raise DataError if any candle is impossible. Index = candle open time in ms."""
     if df.empty:
         return df
     if not df.index.is_unique or not df.index.is_monotonic_increasing:
         raise DataError(f"{symbol}: duplicate or out-of-order candles")
-    if (df.index.to_numpy() % C.BAR_MS != 0).any():
-        raise DataError(f"{symbol}: candle times are not on the 4h grid")
+    if (df.index.to_numpy() % bar_ms != 0).any():
+        raise DataError(f"{symbol}: candle times are not on the candle grid")
     if not np.isfinite(df[COLS].to_numpy()).all() or (df[["open", "high", "low", "close"]] <= 0).any().any():
         raise DataError(f"{symbol}: invalid prices")
     bad = (df.high < df[["open", "close", "low"]].max(axis=1)) | (df.low > df[["open", "close"]].min(axis=1))
@@ -54,8 +54,8 @@ def check_klines(df, symbol):
     return df
 
 
-def load_klines(symbol):
-    path = C.KLINES / f"{symbol}.parquet"
+def load_klines(symbol, timeframe=C.DEFAULT_TIMEFRAME):
+    path = C.klines_dir(timeframe) / f"{symbol}.parquet"
     if not path.exists():
         return pd.DataFrame(columns=COLS, index=pd.Index([], dtype="int64", name="open_time"), dtype=float)
     return pd.read_parquet(path)
@@ -68,17 +68,23 @@ def load_funding(symbol):
     return pd.read_parquet(path)["rate"]
 
 
-def update_klines(client, symbol, now, onboard=0):
-    """Add only CLOSED candles to the saved history."""
-    old = load_klines(symbol)
-    start = int(old.index[-1]) + C.BAR_MS if len(old) else max(ms(C.HISTORY_START), int(onboard))
+def update_klines(client, symbol, now, onboard=0, timeframe=C.DEFAULT_TIMEFRAME):
+    """Add only CLOSED candles to the saved history.
+
+    The default timeframe keeps the full history for the backtest. The others only start
+    LIVE_HISTORY_DAYS back, because they're only used for live scans.
+    """
+    bar_ms = C.TIMEFRAMES[timeframe]
+    old = load_klines(symbol, timeframe)
+    first = ms(C.HISTORY_START) if timeframe == C.DEFAULT_TIMEFRAME else now - C.LIVE_HISTORY_DAYS * C.DAY_MS
+    start = int(old.index[-1]) + bar_ms if len(old) else max(first, int(onboard))
     rows = []
-    while start + C.BAR_MS <= now:
-        page = client.klines(symbol, "4h", start)
+    while start + bar_ms <= now:
+        page = client.klines(symbol, timeframe, start)
         if not page:
             break
-        rows += [r for r in page if int(r[0]) + C.BAR_MS <= now]
-        following = int(page[-1][0]) + C.BAR_MS
+        rows += [r for r in page if int(r[0]) + bar_ms <= now]
+        following = int(page[-1][0]) + bar_ms
         if following <= start:
             raise DataError(f"{symbol}: candle download is not moving forward")
         start = following
@@ -89,8 +95,8 @@ def update_klines(client, symbol, now, onboard=0):
     new = pd.DataFrame(
         [[float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[7])] for r in rows],
         columns=COLS, index=pd.Index([int(r[0]) for r in rows], dtype="int64", name="open_time"))
-    df = check_klines(pd.concat([old, new]) if len(old) else new, symbol)
-    write_atomic(C.KLINES / f"{symbol}.parquet", df.to_parquet)
+    df = check_klines(pd.concat([old, new]) if len(old) else new, symbol, bar_ms)
+    write_atomic(C.klines_dir(timeframe) / f"{symbol}.parquet", df.to_parquet)
     return df
 
 
