@@ -25,8 +25,20 @@ class FakeJob:
 
 
 def view(scanned_at=1, coins=(COIN,), fresh=True, **changes):
-    return {"status": "NO TRADE", "usable": False, "scanned_at": scanned_at, "timeframe": "4h",
-            "coins": list(coins), "fresh": fresh, **changes}
+    rows = []
+    for rank, coin in enumerate(coins, 1):
+        kind = coin.get("kind", "setup")
+        rows.append({
+            **coin, "rank": rank, "label": "Watch only: no signal yet" if kind == "watch" else "Research only, not a trade",
+            "verdict": {"result": "NOT RECOMMENDED", "summary": "Not checked", "recommended": False,
+                        "why": "This is a test result"},
+            "target_profit": coin.get("target_profit", 90.0), "planned_loss": coin.get("planned_loss", 50.0),
+            "backtest_average": None, "score": coin.get("score"), "number_problems": [],
+            "news": coin.get("news"), "opinion": coin.get("opinion"),
+        })
+    return {"status": "NO TRADE", "message": "No coin passed every rule", "usable": False,
+            "scanned_at": scanned_at, "timeframe": "4h", "coins": rows, "fresh": fresh,
+            "review_error": None, "opinion_error": None, **changes}
 
 
 @pytest.fixture
@@ -39,14 +51,52 @@ def auto(tmp_path, monkeypatch):
     return a
 
 
-def test_alert_only_for_fresh_coins_that_passed_every_rule():
+def test_alert_sends_the_web_result_even_when_there_are_no_setups():
     title, text = alerts.alert_text(view())
-    assert "1 coin passed every rule (4h)" == title and "XUSDT LONG: entry 100" in text
-    assert "not approved" in text
-    assert alerts.alert_text(view(fresh=False)) is None
-    assert alerts.alert_text(view(coins=[{**COIN, "kind": "watch"}])) is None
-    assert alerts.alert_text(view(status="DATA ERROR")) is None
-    assert "Strategy approved" in alerts.alert_text(view(usable=True))[1]
+    assert title == "Futures Scanner: NO TRADE (4h)"
+    assert "XUSDT LONG" in text and "Starting price (entry) 100" in text
+    assert "RESEARCH ONLY" in text
+    title, text = alerts.alert_text(view(coins=[]))
+    assert title == "Futures Scanner: NO TRADE (4h)" and "No coin passed every rule" in text
+    title, text = alerts.alert_text(view(status="DATA ERROR", message="Binance unavailable", coins=[]))
+    assert title == "Futures Scanner: DATA ERROR (4h)" and "Don't use any earlier signal" in text
+    assert alerts.alert_text(None) is None
+
+
+def test_alert_includes_trade_numbers_and_gemini_for_top_three():
+    coins = [
+        {**COIN, "rank": rank, "symbol": f"X{rank}USDT", "target_profit": 90.0, "planned_loss": 50.0,
+         "opinion": {"opinion": "AGREE", "reason": "Closed candles support it."},
+         "news": {"verdict": "SUPPORTS", "news_rating": 70, "reason": "Recent headlines support it."}}
+        for rank in range(1, 4)
+    ]
+    title, text = alerts.alert_text(view(coins=coins))
+    assert title == "Futures Scanner: NO TRADE (4h)"
+    assert all(f"#{rank} X{rank}USDT LONG" in text for rank in range(1, 4))
+    assert "Starting price (entry) 100 | Stop-loss 95 | Target 110" in text
+    assert "If target is hit: +90.00 USDT | If stop is hit: -50.00 USDT" in text
+    assert "Gemini candle opinion: AGREE" in text and "Gemini news: SUPPORTS, news rating 70/100" in text
+
+
+def test_send_telegram_scan_result_sends_to_every_configured_chat(monkeypatch):
+    sent = []
+    monkeypatch.setattr(alerts, "alert_text", lambda result: ("Futures Scanner: NO TRADE (4h)", "scan text"))
+    monkeypatch.setattr(alerts, "bot_token", lambda: "configured")
+    monkeypatch.setattr(alerts, "telegram_chats", lambda: [11, 22])
+    monkeypatch.setattr(alerts, "send_telegram", lambda chat, title, text: sent.append((chat, title, text)))
+
+    alerts.send_telegram_scan_result({"status": "NO TRADE"})
+
+    assert sent == [(11, "Futures Scanner: NO TRADE (4h)", "scan text"),
+                    (22, "Futures Scanner: NO TRADE (4h)", "scan text")]
+
+
+def test_send_telegram_scan_result_requires_a_paired_chat(monkeypatch):
+    monkeypatch.setattr(alerts, "alert_text", lambda result: ("title", "text"))
+    monkeypatch.setattr(alerts, "bot_token", lambda: "configured")
+    monkeypatch.setattr(alerts, "telegram_chats", lambda: [])
+    with pytest.raises(alerts.AlertError, match="ALERT_TELEGRAM_CHATS"):
+        alerts.send_telegram_scan_result({"status": "NO TRADE"})
 
 
 def test_nothing_scans_until_you_press_scan(auto):
@@ -73,7 +123,7 @@ def test_no_scan_while_another_is_running(auto, monkeypatch):
     assert auto.maybe_scan(BAR + 80_000)
 
 
-def test_one_alert_per_scan_and_none_while_scanning(auto, monkeypatch):
+def test_one_result_per_scan_including_no_trade_and_none_while_scanning(auto, monkeypatch):
     shown = {"v": view(scanned_at=5)}
     monkeypatch.setattr(alerts.state, "scan_view", lambda now: shown["v"])
     auto.job.active = True
@@ -82,7 +132,7 @@ def test_one_alert_per_scan_and_none_while_scanning(auto, monkeypatch):
     assert auto.maybe_alert(0) and len(auto.sent) == 1
     assert not auto.maybe_alert(0) and len(auto.sent) == 1   # same scan: no second alert
     shown["v"] = view(scanned_at=6, coins=[])
-    assert not auto.maybe_alert(0) and len(auto.sent) == 1   # nothing found: no alert
+    assert auto.maybe_alert(0) and len(auto.sent) == 2       # NO TRADE result is sent too
 
 
 def test_failed_alert_is_tried_again(auto, monkeypatch):

@@ -28,7 +28,7 @@ from . import state
 from .data import write_json
 from .lock import is_busy
 from .review import setting
-from .telegram import Api, SetupError, TelegramError
+from .telegram import Api, SetupError, TelegramError, scan_view_text
 
 SERVER = "https://ntfy.sh"
 START_AFTER_MS = 60_000  # give Binance a minute to finish the candle
@@ -120,15 +120,27 @@ def make_notifier():
 
 
 def alert_text(view):
-    """(title, text) for a scan, or None if it shouldn't send an alert."""
-    setups = [c for c in view.get("coins", []) if c["kind"] == "setup"]
-    if not setups or not view.get("fresh") or view["status"] == "DATA ERROR":
+    """Return the web scan result for automatic notification, or None without a scan."""
+    if view is None:
         return None
     tf = view.get("timeframe", C.DEFAULT_TIMEFRAME)
-    lines = [f"{c['symbol']} {c['side']}: entry {c['entry']:g}, stop {c['stop']:g}, target {c['target']:g}"
-             for c in setups]
-    lines.append("Strategy approved" if view["usable"] else "Strategy not approved")
-    return f"{len(setups)} coin{'s' if len(setups) > 1 else ''} passed every rule ({tf})", "\n".join(lines)
+    title = f"Futures Scanner: {view['status']} ({tf})"
+    return title, scan_view_text(view)
+
+
+def send_telegram_scan_result(view):
+    """Send one scan result to every configured Telegram chat, or fail clearly."""
+    found = alert_text(view)
+    if found is None:
+        raise AlertError("There is no scan result to send")
+    if not bot_token():
+        raise AlertError("ALERT_BOT_TOKEN is not configured")
+    chats = telegram_chats()
+    if not chats:
+        raise AlertError("ALERT_TELEGRAM_CHATS is not configured")
+    title, text = found
+    for chat_id in chats:
+        send_telegram(chat_id, title, text)
 
 
 class AutoScan:

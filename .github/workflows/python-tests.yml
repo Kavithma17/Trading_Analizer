@@ -1,19 +1,29 @@
-
-name: Trading Analyzer Schedule
+name: Trading Analyzer 4h Telegram scan
 
 on:
   schedule:
     - cron: '32 1,5,9,13,17,21 * * *'
       timezone: "Asia/Colombo"
-
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: trading-analyzer-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  analysis:
-    runs-on: ubuntu-latest
+  scan:
+    runs-on: windows-latest
+    timeout-minutes: 360
+    env:
+      ALERT_BOT_TOKEN: ${{ secrets.ALERT_BOT_TOKEN }}
+      ALERT_TELEGRAM_CHATS: ${{ secrets.ALERT_TELEGRAM_CHATS }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 
     steps:
-      - name: Checkout repository
+      - name: Check out repository
         uses: actions/checkout@v4
 
       - name: Set up Python
@@ -22,8 +32,51 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: |
-          pip install -r requirements.txt
+        run: python -m pip install -r requirements.txt
 
-      # Add the appropriate non-executing
-      # analysis/reporting command here.
+      - name: Check required repository secrets
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:ALERT_BOT_TOKEN)) {
+            throw "Add the ALERT_BOT_TOKEN repository secret."
+          }
+          if ([string]::IsNullOrWhiteSpace($env:ALERT_TELEGRAM_CHATS)) {
+            throw "Add the ALERT_TELEGRAM_CHATS repository secret."
+          }
+          if ([string]::IsNullOrWhiteSpace($env:GEMINI_API_KEY)) {
+            throw "Add the GEMINI_API_KEY repository secret."
+          }
+
+      - name: Restore market data and backtest
+        id: cache-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data
+            results/verdict.json
+          key: trading-analyzer-${{ runner.os }}-${{ github.ref_name }}-${{ hashFiles('analyzer/backtest.py', 'analyzer/config.py', 'analyzer/strategy.py', 'analyzer/simulate.py', 'analyzer/protections.py') }}-${{ github.run_id }}
+          restore-keys: |
+            trading-analyzer-${{ runner.os }}-${{ github.ref_name }}-
+
+      - name: Initialize data and backtest if needed
+        shell: pwsh
+        run: |
+          python -c "import json,sys; from analyzer.backtest import VERDICT,fingerprint; sys.exit(0 if VERDICT.exists() and json.loads(VERDICT.read_text(encoding='utf-8')).get('fingerprint') == fingerprint() else 1)"
+          if ($LASTEXITCODE -ne 0) {
+            python -u -m analyzer.update
+            if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+            }
+          }
+
+      - name: Scan and send Telegram result
+        run: python -u -m analyzer.scan --timeframe 4h --telegram-alert
+
+      - name: Save updated market data and backtest
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data
+            results/verdict.json
+          key: trading-analyzer-${{ runner.os }}-${{ github.ref_name }}-${{ hashFiles('analyzer/backtest.py', 'analyzer/config.py', 'analyzer/strategy.py', 'analyzer/simulate.py', 'analyzer/protections.py') }}-${{ github.run_id }}

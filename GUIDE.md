@@ -77,8 +77,9 @@ Run `6_desktop_icons.bat` once. After that:
 3. In the ntfy app, tap **+** and subscribe to that topic name. Then press a key in the black window to send a test.
 4. Restart the dashboard (Stop, then start the icon again).
 
-You get one notification when a fresh scan finds a coin that passed every rule, with its entry, stop and target.
-Nothing is sent when no coin passes. **Anyone who knows the topic name can read your alerts, so don't share it.**
+You get a notification after each scheduled scan with the same results shown in the dashboard, including **NO TRADE**
+results. It includes coin prices, estimated profit/loss and Gemini's opinion/news review when available. Gemini reviews
+Python's picks; it doesn't choose the coins. **Anyone who knows the topic name can read your alerts, so don't share it.**
 Alerts pass through ntfy's servers.
 
 ## Optional: Telegram bot
@@ -97,6 +98,17 @@ Commands: `/scan`, `/status`, `/backtest`, `/paper` and `/help`. Only open one c
 If someone else sees it, use BotFather to replace it, then update `.env`. Telegram bot chats aren't end-to-end
 encrypted, and the results and fake balance are sent through Telegram. To pair a different account, stop the bot,
 delete `results\telegram_owner.json` and start it again.
+
+**Automatic Telegram scan alerts:** run `8_friend_telegram.bat` and follow its pairing instructions. Then restart the
+dashboard and press **Scan** with **4h** selected. It will repeat the scan after each 4-hour candle and send every
+completed scan result to the paired Telegram chat. Keep the PC awake and the dashboard running.
+
+**GitHub Actions on a fork:** the `Trading Analyzer 4h Telegram scan` workflow can be started manually from the
+repository's **Actions** tab and also runs every four hours. Actions are not given your local `.env`, and a fork does
+not inherit secrets. In the fork's **Settings > Secrets and variables > Actions**, add `ALERT_BOT_TOKEN`,
+`ALERT_TELEGRAM_CHATS` and `GEMINI_API_KEY` as repository secrets. Use the bot token and chat ID created by the
+pairing process, plus your Gemini key. The first run downloads historical data and runs the backtest; it can take a
+long time. Later runs reuse the cached data.
 
 ## Optional: Gemini news check
 After Python makes its decision, it checks the trade numbers again. Gemini can then rate recent news for each
