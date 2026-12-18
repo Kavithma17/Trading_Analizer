@@ -1,0 +1,29 @@
+
+name: Trading Analyzer Schedule
+
+on:
+  schedule:
+    - cron: '32 1,5,9,13,17,21 * * *'
+      timezone: "Asia/Colombo"
+
+  workflow_dispatch:
+
+jobs:
+  analysis:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+
+      # Add the appropriate non-executing
+      # analysis/reporting command here.
