@@ -78,6 +78,27 @@ def test_alert_includes_trade_numbers_and_gemini_for_top_three():
     assert "Gemini candle opinion: AGREE" in text and "Gemini news: SUPPORTS, news rating 70/100" in text
 
 
+def test_send_telegram_scan_result_sends_to_every_configured_chat(monkeypatch):
+    sent = []
+    monkeypatch.setattr(alerts, "alert_text", lambda result: ("Futures Scanner: NO TRADE (4h)", "scan text"))
+    monkeypatch.setattr(alerts, "bot_token", lambda: "configured")
+    monkeypatch.setattr(alerts, "telegram_chats", lambda: [11, 22])
+    monkeypatch.setattr(alerts, "send_telegram", lambda chat, title, text: sent.append((chat, title, text)))
+
+    alerts.send_telegram_scan_result({"status": "NO TRADE"})
+
+    assert sent == [(11, "Futures Scanner: NO TRADE (4h)", "scan text"),
+                    (22, "Futures Scanner: NO TRADE (4h)", "scan text")]
+
+
+def test_send_telegram_scan_result_requires_a_paired_chat(monkeypatch):
+    monkeypatch.setattr(alerts, "alert_text", lambda result: ("title", "text"))
+    monkeypatch.setattr(alerts, "bot_token", lambda: "configured")
+    monkeypatch.setattr(alerts, "telegram_chats", lambda: [])
+    with pytest.raises(alerts.AlertError, match="ALERT_TELEGRAM_CHATS"):
+        alerts.send_telegram_scan_result({"status": "NO TRADE"})
+
+
 def test_nothing_scans_until_you_press_scan(auto):
     assert not auto.maybe_scan(BAR + 3_600_000) and auto.job.starts == 0 and auto.next_scan is None
 

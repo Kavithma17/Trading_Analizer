@@ -338,7 +338,16 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--timeframe", choices=list(C.TIMEFRAMES), default=C.DEFAULT_TIMEFRAME,
                     help=f"candle timeframe to scan (only {C.DEFAULT_TIMEFRAME} is backtested)")
-    timeframe = ap.parse_args().timeframe
+    ap.add_argument("--telegram-alert", action="store_true",
+                    help="send the completed result to configured Telegram alert chats")
+    args = ap.parse_args()
+    timeframe = args.timeframe
+
+    def send_telegram_alert():
+        if args.telegram_alert:
+            from . import alerts, state
+            alerts.send_telegram_scan_result(state.scan_view())
+
     account = load()
     try:
         r = scan_and_save(equity=account["equity"], history=account["closed"], timeframe=timeframe)
@@ -346,6 +355,7 @@ def main():
         raise SystemExit(str(e))
     print(f"\n{r['status']}: {r['message']}")
     if r["status"] == "DATA ERROR":
+        send_telegram_alert()
         raise SystemExit(1)
     print(f"Timeframe: {r['timeframe']} | strategy: {r['params']}\nCoins checked: {r['coins_checked']} | signal age: {r['signal_age_min']} min | "
           f"removed by live checks: {r['removed']} | data errors: {r['errors']}")
@@ -362,6 +372,7 @@ def main():
     save_progress(1, 1, "Cross-checking Python's coins and asking Gemini's opinion...")
     crosscheck.run_and_save(r, {"picks": []}, account["equity"])
     crosscheck.show()
+    send_telegram_alert()
 
 
 if __name__ == "__main__":

@@ -128,6 +128,21 @@ def alert_text(view):
     return title, scan_view_text(view)
 
 
+def send_telegram_scan_result(view):
+    """Send one scan result to every configured Telegram chat, or fail clearly."""
+    found = alert_text(view)
+    if found is None:
+        raise AlertError("There is no scan result to send")
+    if not bot_token():
+        raise AlertError("ALERT_BOT_TOKEN is not configured")
+    chats = telegram_chats()
+    if not chats:
+        raise AlertError("ALERT_TELEGRAM_CHATS is not configured")
+    title, text = found
+    for chat_id in chats:
+        send_telegram(chat_id, title, text)
+
+
 class AutoScan:
     """Repeats the timeframe you last scanned after each of its candles, and sends alerts."""
 

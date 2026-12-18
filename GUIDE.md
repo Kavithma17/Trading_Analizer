@@ -103,6 +103,13 @@ delete `results\telegram_owner.json` and start it again.
 dashboard and press **Scan** with **4h** selected. It will repeat the scan after each 4-hour candle and send every
 completed scan result to the paired Telegram chat. Keep the PC awake and the dashboard running.
 
+**GitHub Actions on a fork:** the `Trading Analyzer 4h Telegram scan` workflow can be started manually from the
+repository's **Actions** tab and also runs every four hours. Actions are not given your local `.env`, and a fork does
+not inherit secrets. In the fork's **Settings > Secrets and variables > Actions**, add `ALERT_BOT_TOKEN`,
+`ALERT_TELEGRAM_CHATS` and `GEMINI_API_KEY` as repository secrets. Use the bot token and chat ID created by the
+pairing process, plus your Gemini key. The first run downloads historical data and runs the backtest; it can take a
+long time. Later runs reuse the cached data.
+
 ## Optional: Gemini news check
 After Python makes its decision, it checks the trade numbers again. Gemini can then rate recent news for each
 shortlisted coin. **Gemini can't change or block a trade, and its rating isn't a chance of winning.**
