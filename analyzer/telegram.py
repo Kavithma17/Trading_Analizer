@@ -76,7 +76,7 @@ def verdict_text(x):
     v = x["verdict"]
     text = f"{v['result']}: {v['summary']}" + ("" if v["recommended"] else f"\n{v['why'][:300]}")
     if x.get("opinion"):
-        text += f"\nGemini's opinion: {x['opinion']['opinion']}. {x['opinion']['reason'][:200]}"
+        text += f"\nGemini candle opinion: {x['opinion']['opinion']}. {x['opinion']['reason'][:200]}"
     return text
 
 
@@ -84,6 +84,11 @@ def scan_text():
     r = state.scan_view()
     if r is None:
         return "No results yet. Send /scan to start a scan."
+    return scan_view_text(r)
+
+
+def scan_view_text(r):
+    """Format a scan view for the bot and automatic Telegram alerts."""
     tf = r.get("timeframe", "4h")
     out = [f"{r['status']}: {r['message']}", f"Scanned: {when(r['scanned_at'])} ({tf} candles)"]
     if r["status"] == "DATA ERROR":
@@ -97,17 +102,19 @@ def scan_text():
                        "plus every other rule. The prices below are estimates.")
         average = "none" if x["backtest_average"] is None else f"{x['backtest_average']:+.2f} USDT"
         score = "none yet" if x["score"] is None else f"{x['score']}/100"
-        out.append(f"Entry {x['entry']:g} | Stop {x['stop']:g} | Target {x['target']:g}\n"
+        out.append(f"Starting price (entry) {x['entry']:g} | Stop-loss {x['stop']:g} | Target {x['target']:g}\n"
                    f"If target is hit: +{x['target_profit']:.2f} USDT | If stop is hit: -{x['planned_loss']:.2f} USDT\n"
                    f"Strategy's backtest average: {average} per trade\nRanking score: {score}")
         if x["number_problems"]:
             out.append("NUMBER CHECK PROBLEM: " + "; ".join(x["number_problems"]))
         if x["news"]:
             rating = x["news"]["news_rating"]
-            out.append(f"Gemini: {x['news']['verdict']}" + ("" if rating is None else f", news rating {rating}/100")
+            out.append(f"Gemini news: {x['news']['verdict']}" + ("" if rating is None else f", news rating {rating}/100")
                        + f"\n{x['news']['reason'][:300]}")
     if r["review_error"] and r["coins"]:
         out.append("\nGemini review: " + r["review_error"][:200])
+    if r.get("opinion_error") and r["coins"]:
+        out.append("\nGemini candle opinion unavailable: " + r["opinion_error"][:200])
     if r["coins"]:
         out.append("\nProfit and loss don't include funding or price gaps. Scores and ratings aren't chances "
                    "of winning.")

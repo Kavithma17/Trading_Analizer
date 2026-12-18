@@ -59,6 +59,31 @@ def test_telegram_labels_expired_and_failed_results():
     assert "Don't use any earlier signal" in telegram.scan_text()
 
 
+def test_telegram_scan_shows_three_coins_prices_profit_and_gemini(monkeypatch):
+    coins = []
+    for rank in range(1, 4):
+        coins.append({
+            "rank": rank, "symbol": f"X{rank}USDT", "side": "LONG", "kind": "setup",
+            "label": "Best setup (paper trading only)", "verdict": {"result": "RECOMMENDED",
+            "summary": "3 of 3 checks passed", "recommended": True, "why": ""},
+            "opinion": {"opinion": "AGREE", "reason": "Closed candles support the direction."},
+            "entry": 100.0, "stop": 95.0, "target": 110.0, "target_profit": 90.0,
+            "planned_loss": 50.0, "backtest_average": 5.0, "score": 60.0,
+            "number_problems": [], "news": {"verdict": "SUPPORTS", "news_rating": 70, "reason": "Recent news."},
+        })
+    monkeypatch.setattr(telegram.state, "scan_view", lambda: {
+        "status": "LONG", "message": "Best setup", "scanned_at": BAR, "timeframe": "4h",
+        "usable": True, "coins": coins, "review_error": None, "opinion_error": None,
+    })
+    monkeypatch.setattr(telegram.state, "timing", lambda timeframe: {"too_old": False})
+
+    text = telegram.scan_text()
+    assert all(f"#{rank} X{rank}USDT" in text for rank in range(1, 4))
+    assert "Starting price (entry) 100 | Stop-loss 95 | Target 110" in text
+    assert "If target is hit: +90.00 USDT | If stop is hit: -50.00 USDT" in text
+    assert "Gemini candle opinion: AGREE" in text and "Gemini news: SUPPORTS" in text
+
+
 class FakeApi:
     def __init__(self):
         self.sent, self.broken = [], False
