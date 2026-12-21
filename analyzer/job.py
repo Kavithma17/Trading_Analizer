@@ -15,7 +15,8 @@ from .scan import LATEST, PROGRESS
 class ScanJob:
     """One of these is shared by every browser window that has the dashboard open."""
 
-    def __init__(self):
+    def __init__(self, telegram_alert=False):
+        self.telegram_alert = telegram_alert  # the scan sends its short result to the Telegram channel
         self.proc = None
         self.started = 0.0
         self.timeframe = C.DEFAULT_TIMEFRAME
@@ -39,9 +40,12 @@ class ScanJob:
             C.RESULTS.mkdir(exist_ok=True)
             PROGRESS.unlink(missing_ok=True)
             self.started = time.time()
+            default = [sys.executable, "-X", "utf8", "-u", "-m", "analyzer.scan", "--timeframe", timeframe]
+            if self.telegram_alert:
+                default.append("--telegram-alert")
             with open(self.log, "wb") as out:
                 self.proc = subprocess.Popen(
-                    command or [sys.executable, "-X", "utf8", "-u", "-m", "analyzer.scan", "--timeframe", timeframe],
+                    command or default,
                     cwd=C.ROOT,
                     stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                     creationflags=subprocess.CREATE_NO_WINDOW)

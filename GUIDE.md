@@ -110,6 +110,12 @@ not inherit secrets. In the fork's **Settings > Secrets and variables > Actions*
 pairing process, plus your Gemini key. The first run downloads historical data and runs the backtest; it can take a
 long time. Later runs reuse the cached data.
 
+**Automatic local scans:** run `9_setup_local_telegram_schedule.bat` once after pairing Telegram. It creates a
+Windows Task Scheduler task that scans five minutes after each 4-hour candle closes and sends the full result to
+Telegram, including NO TRADE results. It runs under your Windows account while you're signed in. Keep the PC online;
+Task Scheduler can wake it if Windows power settings allow. To test or disable it, open Task Scheduler and find
+`Trading Analyzer Telegram 4h Scan`.
+
 ## Optional: Gemini news check
 After Python makes its decision, it checks the trade numbers again. Gemini can then rate recent news for each
 shortlisted coin. **Gemini can't change or block a trade, and its rating isn't a chance of winning.**
