@@ -35,8 +35,8 @@ $triggers = @(
 )
 
 $action = New-ScheduledTaskAction `
-    -Execute $python `
-    -Argument "-u -m analyzer.scan --timeframe 4h --telegram-alert" `
+    -Execute (Join-Path $root ".venv\Scripts\pythonw.exe") `
+    -Argument "-m analyzer.trigger --run-now" `
     -WorkingDirectory $root
 $principal = New-ScheduledTaskPrincipal `
     -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) `
@@ -54,7 +54,7 @@ Register-ScheduledTask `
     -Trigger $triggers `
     -Principal $principal `
     -Settings $settings `
-    -Description "Runs a local 4-hour Futures Analyzer scan and sends the result to paired Telegram chats." `
+    -Description "Backup for cron-job.org: wakes the PC and runs the 4-hour scan (Telegram result) unless that candle was already scanned." `
     -Force | Out-Null
 
 $times = $triggerTimes | Sort-Object | ForEach-Object { ([DateTime]::Today.Add($_)).ToString("HH:mm") }
