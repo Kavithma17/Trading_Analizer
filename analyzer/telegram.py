@@ -125,6 +125,55 @@ def scan_view_text(r):
     return "\n".join(out)
 
 
+SIDE = {"LONG": "🟢 LONG", "SHORT": "🔴 SHORT"}
+OPINION = {"AGREE": "Gemini agrees 👍", "DISAGREE": "Gemini disagrees 👎", "UNSURE": "Gemini is unsure 🤔"}
+
+
+def short_label(x):
+    """The same short labels as the dashboard (web/app.js coinLabel)."""
+    if x.get("kind") == "watch":
+        return "Watch: no signal yet"
+    if x.get("kind") == "similar":
+        return "Moves closely with a higher-ranked coin"
+    return "Best setup" if x["rank"] == 1 else "Setup"
+
+
+def coin_block(x, tf):
+    """One coin, laid out like its dashboard card."""
+    out = [f"{x['rank']} · {x['symbol']} · {short_label(x)}", SIDE.get(x["side"], x["side"])]
+    if x.get("kind") == "watch":
+        out.append(f"Waiting for a {tf} close {'above' if x['side'] == 'LONG' else 'below'} {x['entry']:g}")
+    out += [f"Stop {x['stop']:g} (-{x['planned_loss']:.2f})",
+            f"Entry {x['entry']:g}",
+            f"🎯 Target {x['target']:g} (+{x['target_profit']:.2f})"]
+    if x.get("number_problems"):
+        out.append("⚠ Number check problem: " + "; ".join(x["number_problems"]))
+    news = x.get("news")
+    if news and news.get("verdict") in ("CAUTION", "AVOID"):
+        out.append(f"⚠ News: {news['verdict']}")
+    if x.get("opinion"):
+        o = x["opinion"]["opinion"]
+        out.append(OPINION.get(o, f"Gemini: {o}"))
+    v = x["verdict"]
+    out.append("Checks: not available" if v.get("passed") is None
+               else f"Checks: {v['passed']} of {v['total']} passed")
+    if v.get("recommended"):
+        out.append("✅ Recommended (paper trading only)")
+    return "\n".join(out)
+
+
+def compact_scan_text(r):
+    """Short scan result for automatic alerts: the top coins, like the dashboard cards."""
+    tf = r.get("timeframe", "4h")
+    scanned = f"🧿 Future Scanner\n{when(r['scanned_at'])} ({tf} candles)"
+    if r["status"] == "DATA ERROR":
+        return "\n".join([r["message"], scanned, "Don't use any earlier signal."])
+    if not r["coins"]:
+        return "\n".join([r["message"], scanned])
+    out = [scanned] + [coin_block(x, tf) for x in r["coins"]]
+    return "\n\n".join(out)
+
+
 def backtest_text():
     b = state.backtest_view()
     if b is None:

@@ -54,8 +54,8 @@ def auto(tmp_path, monkeypatch):
 def test_alert_sends_the_web_result_even_when_there_are_no_setups():
     title, text = alerts.alert_text(view())
     assert title == "Futures Scanner: NO TRADE (4h)"
-    assert "XUSDT LONG" in text and "Starting price (entry) 100" in text
-    assert "RESEARCH ONLY" in text
+    assert "1 · XUSDT · Best setup" in text and "🟢 LONG" in text and "Entry 100" in text
+    assert "Research only" not in text
     title, text = alerts.alert_text(view(coins=[]))
     assert title == "Futures Scanner: NO TRADE (4h)" and "No coin passed every rule" in text
     title, text = alerts.alert_text(view(status="DATA ERROR", message="Binance unavailable", coins=[]))
@@ -72,10 +72,11 @@ def test_alert_includes_trade_numbers_and_gemini_for_top_three():
     ]
     title, text = alerts.alert_text(view(coins=coins))
     assert title == "Futures Scanner: NO TRADE (4h)"
-    assert all(f"#{rank} X{rank}USDT LONG" in text for rank in range(1, 4))
-    assert "Starting price (entry) 100 | Stop-loss 95 | Target 110" in text
-    assert "If target is hit: +90.00 USDT | If stop is hit: -50.00 USDT" in text
-    assert "Gemini candle opinion: AGREE" in text and "Gemini news: SUPPORTS, news rating 70/100" in text
+    assert all(f"{rank} · X{rank}USDT · " in text for rank in range(1, 4))
+    assert "Stop 95 (-50.00)\nEntry 100\n🎯 Target 110 (+90.00)" in text
+    assert "Gemini agrees" in text and "Checks: not available" in text
+    # Short format: no Gemini explanations, no supportive news text
+    assert "Closed candles support it." not in text and "Recent headlines support it." not in text
 
 
 def test_send_telegram_scan_result_sends_to_every_configured_chat(monkeypatch):
@@ -87,8 +88,8 @@ def test_send_telegram_scan_result_sends_to_every_configured_chat(monkeypatch):
 
     alerts.send_telegram_scan_result({"status": "NO TRADE"})
 
-    assert sent == [(11, "Futures Scanner: NO TRADE (4h)", "scan text"),
-                    (22, "Futures Scanner: NO TRADE (4h)", "scan text")]
+    # Only the coins go to Telegram: no status title
+    assert sent == [(11, None, "scan text"), (22, None, "scan text")]
 
 
 def test_send_telegram_scan_result_requires_a_paired_chat(monkeypatch):

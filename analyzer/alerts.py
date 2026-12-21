@@ -28,7 +28,7 @@ from . import state
 from .data import write_json
 from .lock import is_busy
 from .review import setting
-from .telegram import Api, SetupError, TelegramError, scan_view_text
+from .telegram import Api, SetupError, TelegramError, compact_scan_text
 
 SERVER = "https://ntfy.sh"
 START_AFTER_MS = 60_000  # give Binance a minute to finish the candle
@@ -76,8 +76,9 @@ def telegram_chats():
 
 
 def send_telegram(chat_id, title, text):
+    """Send to one chat. With no title, only the text is sent (the short scan result)."""
     try:
-        Api(bot_token()).send(chat_id, f"{title}\n\n{text}\n\nPaper-trading research only, not financial advice.")
+        Api(bot_token()).send(chat_id, f"{title}\n\n{text}" if title else text)
     except SetupError as e:
         raise AlertError(f"Telegram: {e}") from None
     except TelegramError as e:
@@ -114,8 +115,8 @@ class Notifier:
             raise AlertError("; ".join(problems))
 
 
-def make_notifier():
-    chats = telegram_chats() if bot_token() else []
+def make_notifier(telegram=True):
+    chats = telegram_chats() if telegram and bot_token() else []
     return Notifier(ntfy=topic(), chats=chats) or None
 
 
@@ -125,7 +126,7 @@ def alert_text(view):
         return None
     tf = view.get("timeframe", C.DEFAULT_TIMEFRAME)
     title = f"Futures Scanner: {view['status']} ({tf})"
-    return title, scan_view_text(view)
+    return title, compact_scan_text(view)
 
 
 def send_telegram_scan_result(view):
@@ -138,9 +139,9 @@ def send_telegram_scan_result(view):
     chats = telegram_chats()
     if not chats:
         raise AlertError("ALERT_TELEGRAM_CHATS is not configured")
-    title, text = found
+    _, text = found
     for chat_id in chats:
-        send_telegram(chat_id, title, text)
+        send_telegram(chat_id, None, text)  # just the coins: no status title
 
 
 class AutoScan:
@@ -216,7 +217,10 @@ class AutoScan:
 
 
 def start_in_background(job):
-    auto = AutoScan(job, notify=make_notifier())
+    # No Telegram here: every scan that should reach Telegram sends its own short message
+    # (--telegram-alert: the dashboard's scans and the scheduled 4h scan). Sending here as well would
+    # repeat every result. ntfy alerts still work.
+    auto = AutoScan(job, notify=make_notifier(telegram=False))
     threading.Thread(target=auto.run_forever, daemon=True, name="auto-scan").start()
     return auto
 

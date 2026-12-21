@@ -2,8 +2,8 @@
 
 python -m analyzer.server          Start it (or open the page if it's already running)
 python -m analyzer.server --stop   Stop it
-After you press scan, it repeats that timeframe after each candle, and sends phone alerts
-if they're set up. Nothing scans until you press the button.
+After you press scan on 4h, it repeats 4h after each candle. Other timeframes scan once.
+Nothing scans until you press the button.
 """
 import argparse
 import os
@@ -67,8 +67,9 @@ def create_app(job, auto=None, on_stop=None):
             return JSONResponse({"detail": "Unknown timeframe"}, status_code=400)
         if job.running() or is_busy() or not job.start(timeframe):
             return JSONResponse({"detail": "Another scan or data update is already running"}, status_code=409)
-        if auto is not None:
-            auto.follow(timeframe)  # repeat this timeframe after each of its candles
+        # Only 4h repeats automatically after each candle. Other timeframes run once, when you press scan.
+        if auto is not None and timeframe == C.DEFAULT_TIMEFRAME:
+            auto.follow(timeframe)
         return JSONResponse({"started": True})
 
     def stop(request):
@@ -115,7 +116,7 @@ def main():
     if sys.stdout is None:  # started from the desktop icon, with no window: write messages to a file
         C.RESULTS.mkdir(exist_ok=True)
         sys.stdout = sys.stderr = open(C.RESULTS / "dashboard.log", "a", encoding="utf-8", buffering=1)
-    job = ScanJob()
+    job = ScanJob(telegram_alert=True)  # scans started here send the short result to Telegram
     auto = alerts.start_in_background(job)
     servers = []  # filled in below, so the stop button can reach the server
     app = create_app(job, auto, on_stop=lambda: setattr(servers[0], "should_exit", True))
