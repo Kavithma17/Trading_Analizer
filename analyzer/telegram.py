@@ -170,7 +170,9 @@ def compact_scan_text(r):
         return "\n".join([r["message"], scanned, "Don't use any earlier signal."])
     if not r["coins"]:
         return "\n".join([r["message"], scanned])
-    out = [scanned] + [coin_block(x, tf) for x in r["coins"]]
+    warning = [] if r["usable"] else [
+        "⚠ RESEARCH ONLY: the strategy is NOT approved, so these aren't trade signals. Don't use real money."]
+    out = [scanned] + warning + [coin_block(x, tf) for x in r["coins"]]
     return "\n\n".join(out)
 
 

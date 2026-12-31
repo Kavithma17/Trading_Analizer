@@ -37,7 +37,7 @@ def view(scanned_at=1, coins=(COIN,), fresh=True, **changes):
             "news": coin.get("news"), "opinion": coin.get("opinion"),
         })
     return {"status": "NO TRADE", "message": "No coin passed every rule", "usable": False,
-            "scanned_at": scanned_at, "timeframe": "4h", "coins": rows, "fresh": fresh,
+            "scanned_at": scanned_at, "bar_close": BAR, "timeframe": "4h", "coins": rows, "fresh": fresh,
             "review_error": None, "opinion_error": None, **changes}
 
 
@@ -51,16 +51,24 @@ def auto(tmp_path, monkeypatch):
     return a
 
 
-def test_alert_sends_the_web_result_even_when_there_are_no_setups():
-    title, text = alerts.alert_text(view())
-    assert title == "Futures Scanner: NO TRADE (4h)"
+def test_only_fresh_coins_that_passed_every_rule_send_an_alert():
+    title, text = alerts.alert_text(view(), BAR + 60_000)
+    assert title == "1 coin passed every rule (4h)"
     assert "1 · XUSDT · Best setup" in text and "🟢 LONG" in text and "Entry 100" in text
-    assert "Research only" not in text
-    title, text = alerts.alert_text(view(coins=[]))
-    assert title == "Futures Scanner: NO TRADE (4h)" and "No coin passed every rule" in text
-    title, text = alerts.alert_text(view(status="DATA ERROR", message="Binance unavailable", coins=[]))
-    assert title == "Futures Scanner: DATA ERROR (4h)" and "Don't use any earlier signal" in text
-    assert alerts.alert_text(None) is None
+    assert "RESEARCH ONLY" in text and "NOT approved" in text
+    assert "RESEARCH ONLY" not in alerts.alert_text(view(usable=True), BAR + 60_000)[1]
+    watch, similar = {**COIN, "symbol": "WUSDT", "kind": "watch"}, {**COIN, "symbol": "SUSDT", "kind": "similar"}
+    text = alerts.alert_text(view(coins=[COIN, watch, similar]), BAR + 60_000)[1]
+    assert "XUSDT" in text and "WUSDT" not in text and "SUSDT" not in text
+    for nothing in (None, view(coins=[]), view(coins=[watch]), view(fresh=False), view(status="DATA ERROR")):
+        assert alerts.alert_text(nothing, BAR + 60_000) is None
+    assert alerts.alert_text(view(), BAR + 31 * 60_000) is None   # went out of date before sending
+    assert alerts.alert_text(view(timeframe="15m"), BAR + 16 * 60_000) is None
+
+
+def test_no_telegram_message_without_a_setup(monkeypatch):
+    monkeypatch.setattr(alerts, "send_telegram", lambda *a: pytest.fail("sent"))
+    assert alerts.send_telegram_scan_result(view(coins=[])) is False
 
 
 def test_alert_includes_trade_numbers_and_gemini_for_top_three():
@@ -70,8 +78,8 @@ def test_alert_includes_trade_numbers_and_gemini_for_top_three():
          "news": {"verdict": "SUPPORTS", "news_rating": 70, "reason": "Recent headlines support it."}}
         for rank in range(1, 4)
     ]
-    title, text = alerts.alert_text(view(coins=coins))
-    assert title == "Futures Scanner: NO TRADE (4h)"
+    title, text = alerts.alert_text(view(coins=coins), BAR + 60_000)
+    assert title == "3 coins passed every rule (4h)"
     assert all(f"{rank} · X{rank}USDT · " in text for rank in range(1, 4))
     assert "Stop 95 (-50.00)\nEntry 100\n🎯 Target 110 (+90.00)" in text
     assert "Gemini agrees" in text and "Checks: not available" in text
@@ -124,7 +132,8 @@ def test_no_scan_while_another_is_running(auto, monkeypatch):
     assert auto.maybe_scan(BAR + 80_000)
 
 
-def test_one_result_per_scan_including_no_trade_and_none_while_scanning(auto, monkeypatch):
+def test_one_alert_per_scan_and_none_for_no_trade_or_while_scanning(auto, monkeypatch):
+    monkeypatch.setattr(alerts.time, "time", lambda: (BAR + 60_000) / 1000)
     shown = {"v": view(scanned_at=5)}
     monkeypatch.setattr(alerts.state, "scan_view", lambda now: shown["v"])
     auto.job.active = True
@@ -133,10 +142,11 @@ def test_one_result_per_scan_including_no_trade_and_none_while_scanning(auto, mo
     assert auto.maybe_alert(0) and len(auto.sent) == 1
     assert not auto.maybe_alert(0) and len(auto.sent) == 1   # same scan: no second alert
     shown["v"] = view(scanned_at=6, coins=[])
-    assert auto.maybe_alert(0) and len(auto.sent) == 2       # NO TRADE result is sent too
+    assert not auto.maybe_alert(0) and len(auto.sent) == 1   # NO TRADE stays quiet
 
 
 def test_failed_alert_is_tried_again(auto, monkeypatch):
+    monkeypatch.setattr(alerts.time, "time", lambda: (BAR + 60_000) / 1000)
     monkeypatch.setattr(alerts.state, "scan_view", lambda now: view(scanned_at=7))
 
     def broken(title, text):
