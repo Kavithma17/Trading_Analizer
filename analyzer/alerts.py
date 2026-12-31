@@ -28,6 +28,7 @@ from . import state
 from .data import write_json
 from .lock import is_busy
 from .review import setting
+from .scan import age_limit_min
 from .telegram import Api, SetupError, TelegramError, compact_scan_text
 
 SERVER = "https://ntfy.sh"
@@ -120,20 +121,31 @@ def make_notifier(telegram=True):
     return Notifier(ntfy=topic(), chats=chats) or None
 
 
-def alert_text(view):
-    """Return the web scan result for automatic notification, or None without a scan."""
-    if view is None:
+def alert_text(view, now_ms=None):
+    """(title, text) for coins that passed every rule on a candle that is still fresh NOW, else None.
+
+    Watch-only coins, similar coins, old signals and failed scans never send an alert.
+    """
+    if not view or view["status"] == "DATA ERROR" or not view.get("fresh") or not view.get("bar_close"):
         return None
+    now_ms = time.time() * 1000 if now_ms is None else now_ms
     tf = view.get("timeframe", C.DEFAULT_TIMEFRAME)
-    title = f"Futures Scanner: {view['status']} ({tf})"
-    return title, compact_scan_text(view)
+    # Checked again here, because the Gemini review or a failed send can take many minutes.
+    if not 0 <= now_ms - view["bar_close"] <= age_limit_min(tf) * 60_000:
+        return None
+    setups = [c for c in view["coins"] if c["kind"] == "setup"]
+    if not setups:
+        return None
+    title = f"{len(setups)} coin{'s' if len(setups) > 1 else ''} passed every rule ({tf})"
+    return title, compact_scan_text({**view, "coins": setups})
 
 
 def send_telegram_scan_result(view):
-    """Send one scan result to every configured Telegram chat, or fail clearly."""
+    """Send fresh setups to every configured Telegram chat. Returns False if there are none."""
     found = alert_text(view)
     if found is None:
-        raise AlertError("There is no scan result to send")
+        print("No Telegram alert: no fresh coin passed every rule.", flush=True)
+        return False
     if not bot_token():
         raise AlertError("ALERT_BOT_TOKEN is not configured")
     chats = telegram_chats()
@@ -142,6 +154,7 @@ def send_telegram_scan_result(view):
     _, text = found
     for chat_id in chats:
         send_telegram(chat_id, None, text)  # just the coins: no status title
+    return True
 
 
 class AutoScan:

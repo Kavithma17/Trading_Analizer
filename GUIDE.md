@@ -77,8 +77,10 @@ Run `6_desktop_icons.bat` once. After that:
 3. In the ntfy app, tap **+** and subscribe to that topic name. Then press a key in the black window to send a test.
 4. Restart the dashboard (Stop, then start the icon again).
 
-You get a notification after each scheduled scan with the same results shown in the dashboard, including **NO TRADE**
-results. It includes coin prices, estimated profit/loss and Gemini's opinion/news review when available. Gemini reviews
+You get a notification only when a scan finds a coin that **passed every rule** and its candle closed less than 30
+minutes ago (15 on 15m). Watch-only coins, old signals, NO TRADE results and failed scans don't send anything, so no
+message can also mean the PC was off or a scan failed: check the dashboard. Until the strategy passes its backtest,
+every alert says **RESEARCH ONLY**. It includes coin prices, estimated profit/loss and Gemini's opinion. Gemini reviews
 Python's picks; it doesn't choose the coins. **Anyone who knows the topic name can read your alerts, so don't share it.**
 Alerts pass through ntfy's servers.
 
@@ -100,8 +102,8 @@ encrypted, and the results and fake balance are sent through Telegram. To pair a
 delete `results\telegram_owner.json` and start it again.
 
 **Automatic Telegram scan alerts:** run `8_friend_telegram.bat` and follow its pairing instructions. Then restart the
-dashboard and press **Scan** with **4h** selected. It will repeat the scan after each 4-hour candle and send every
-completed scan result to the paired Telegram chat. Keep the PC awake and the dashboard running.
+dashboard and press **Scan** with **4h** selected. It will repeat the scan after each 4-hour candle and send
+fresh coins that passed every rule to the paired Telegram chat (the same limits as phone alerts). Keep the PC awake and the dashboard running.
 
 **GitHub Actions on a fork:** the `Trading Analyzer 4h Telegram scan` workflow can be started manually from the
 repository's **Actions** tab and also runs every four hours. Actions are not given your local `.env`, and a fork does
@@ -111,8 +113,8 @@ pairing process, plus your Gemini key. The first run downloads historical data a
 long time. Later runs reuse the cached data.
 
 **Automatic local scans:** run `9_setup_local_telegram_schedule.bat` once after pairing Telegram. It creates a
-Windows Task Scheduler task that scans five minutes after each 4-hour candle closes and sends the full result to
-Telegram, including NO TRADE results. It runs under your Windows account while you're signed in. Keep the PC online;
+Windows Task Scheduler task that scans five minutes after each 4-hour candle closes and sends
+Telegram any fresh coins that passed every rule. It runs under your Windows account while you're signed in. Keep the PC online;
 Task Scheduler can wake it if Windows power settings allow. To test or disable it, open Task Scheduler and find
 `Trading Analyzer Telegram 4h Scan`.
 
@@ -205,6 +207,12 @@ settings using past data. If none made money in that data, it doesn't trade.
   few trades), and 20% trading cost.
 - **Paper risk:** about 0.5% planned loss per trade including estimated fees and slippage, 2x maximum position
   size, and one open trade at a time. Funding and price gaps can make a loss bigger.
+
+**Filters tested on 2026-12-31 and not added:** each was chosen before testing and run through the walk-forward test.
+The holdout data wasn't used. None passed every check. Average result per trade, against -0.006 R for the current rules:
+follow BTC's trend -0.013 R; most coins trending the same way -0.062 R; stronger or weaker than BTC over 30 days
+-0.024 R; 7, 30 and 90-day price moves all agree +0.039 R (a loss with double costs or without its best period); skip
+times when BTC is very volatile -0.019 R; BTC trend plus strength against BTC -0.199 R.
 
 ## How it's tested
 - Coins are chosen using only the volume and history available on each past date.

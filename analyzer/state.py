@@ -120,7 +120,7 @@ def scan_view(now_ms=None):
                       "opinion": cross["opinions"].get(x["symbol"]) if cross else None,
                       "number_problems": rev["number_problems"].get(x["symbol"]) if rev else None})
     return {"status": status, "message": message, "usable": usable, "scanned_at": s["scanned_at"],
-            "timeframe": timeframe, "approved": approved, "fresh": bool(s.get("fresh")),
+            "bar_close": s.get("bar_close"), "timeframe": timeframe, "approved": approved, "fresh": bool(s.get("fresh")),
             "coins_checked": s.get("coins_checked"), "params": s.get("params"), "coins": coins,
             "opinion_error": cross.get("opinion_error") if cross else None,
             "reviewed": rev is not None, "review_error": rev.get("gemini_error") if rev else None,
